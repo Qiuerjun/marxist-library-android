@@ -41,6 +41,7 @@ internal class PdfWeb(
     private val onLocation: (PdfPosition) -> Unit,
     private val onRender: (PdfRender) -> Unit,
     private val onProblem: (String) -> Unit,
+    private val onUnsupported: () -> Unit,
     private val onLink: (Uri) -> Unit
 ) : WebView(context) {
     private val fileSize = file.length()
@@ -52,6 +53,7 @@ internal class PdfWeb(
     private var visualRequest = 0L
     private var rendererGone = false
     private var closed = false
+    private val startupDeadline = Runnable { if (!engineReady && !closed) onUnsupported() }
 
     init {
         settings.javaScriptEnabled = true
@@ -117,6 +119,7 @@ internal class PdfWeb(
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (!closed) {
                     rendererGone = true
+                    removeCallbacks(startupDeadline)
                     problem("系统已释放 PDF 渲染窗口")
                 }
                 return true
@@ -145,6 +148,7 @@ internal class PdfWeb(
         if (width <= 0 || height <= 0 || closed) return
         openingUrl = null
         loadUrl(url)
+        postDelayed(startupDeadline, 8_000)
     }
 
     fun configure(options: PdfSettings, colors: ReaderColors) {
@@ -165,7 +169,7 @@ internal class PdfWeb(
 
     // Back and mode changes remain usable even if the renderer never replies.
     private suspend fun ask(script: String): String? {
-        if (!engineReady || closed) return null
+        if (!engineReady || closed || rendererGone) return null
         return withTimeoutOrNull(350L) {
             suspendCancellableCoroutine { continuation ->
                 evaluateJavascript(script) { continuation.resume(it) }
@@ -176,6 +180,7 @@ internal class PdfWeb(
     fun close() {
         if (closed) return
         closed = true
+        removeCallbacks(startupDeadline)
         WebViewCompat.removeWebMessageListener(this, "archivePdfAndroid")
         if (!rendererGone) stopLoading()
         destroy()
@@ -187,8 +192,13 @@ internal class PdfWeb(
         when (event.optString("type")) {
             "engine" -> {
                 engineReady = true
+                removeCallbacks(startupDeadline)
                 applyTheme()
                 applySettings()
+            }
+            "unsupported" -> if (!engineReady) {
+                removeCallbacks(startupDeadline)
+                onUnsupported()
             }
             "position" -> position(event)?.let(onLocation)
             "opening" -> onRender(PdfRender.Opening)

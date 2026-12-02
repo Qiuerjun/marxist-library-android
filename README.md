@@ -53,6 +53,17 @@
 
 正式构建使用 `:app:assembleRelease` 生成 APK、`:app:bundleRelease` 生成 AAB。Release 启用了 R8 代码优化和资源压缩，分发前需使用自己的发布密钥签名。 [Release 构建配置](app/build.gradle.kts)
 
+### 运行设备回归测试
+
+连接已经解锁的测试设备或启动模拟器，使用 `adb devices` 查看序列号。设备测试使用调试包，覆盖旧数据库迁移、共享下载索引、EPUB 搜索和基础 PDF 渲染。旧版 WebView 还会验证 PDF 自动回退及页内位置保存。
+
+```powershell
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+python tools/device-regression.py --serial emulator-5554
+```
+
+用实际设备序列号替换示例值。PDF 网页入口也可单独执行 `node tools/check-pdf-bootstrap.mjs`。
+
 ### 通过 GitHub 发布应用更新
 
 发布前核验构建依赖和内置 PDF.js。Gradle 根据仓库中的 SHA-256 清单校验依赖，审计脚本检查实际解析的依赖版本和 APK 内的 PDF.js 文件。
@@ -203,7 +214,7 @@ flowchart TB
 
 `testDebugUnitTest` 覆盖链接归一化、正文与脚注解析、镜像状态、中文检索词、附件续传、PDF 文件区间读取和 GitHub 更新检查。`lintDebug` 运行 Android 静态检查。结果分别位于 `app/build/reports/tests/testDebugUnitTest/index.html` 和 `app/build/reports/lint-results-debug.html`。 [测试源码](app/src/test/)
 
-1.1.3 的验收使用 Android 17 模拟器，另用桌面 Chromium 检查 PDF 交互。真实样本包括《资本论》《共产党宣言》《毛泽东选集》和《列宁全集》的文字版、图像版 PDF，另用合成样本覆盖 EPUB 和网络异常。验收记录列出了 18 项通过的 JVM 测试、Lint 结果、测试书目及设备覆盖范围。 [验收报告](测试报告.md)
+当前开发版的验收覆盖 Android 11 的旧版 WebView、历史数据库迁移、共享下载索引、EPUB 搜索和 PDF 翻页。报告也保留了 Android 17 上对《资本论》《共产党宣言》《毛泽东选集》和《列宁全集》等文献的测试记录。 [验收报告](测试报告.md)
 
 欢迎提交 Issue 或 Pull Request。反馈阅读问题时请附上原文链接、章节或页码、App 版本、Android 版本和复现步骤。PDF 问题可补充系统 WebView 版本以及所用的增强或基础模式。镜像或下载问题可补充所选来源、检测状态及网络类型。
 

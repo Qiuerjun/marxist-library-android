@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.R
+import app.marxistlibrary.reader.catalog.ArchiveStorage
 import app.marxistlibrary.reader.library.LibraryBackup
 import app.marxistlibrary.reader.settings.Appearance
 import app.marxistlibrary.reader.settings.CoverStyle
@@ -56,9 +58,13 @@ import app.marxistlibrary.reader.sources.ProbeResult
 import app.marxistlibrary.reader.sources.ProbeStatus
 import app.marxistlibrary.reader.sources.Source
 import app.marxistlibrary.reader.sources.probeStatus
-import app.marxistlibrary.reader.sources.readBounded
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.time.Instant
 import kotlin.math.roundToInt
 
@@ -76,14 +82,16 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
     var opening by rememberSaveable { mutableStateOf(false) }
     var aboutDocument by rememberSaveable { mutableStateOf<AboutDocument?>(null) }
     var showAppUpdate by rememberSaveable { mutableStateOf(false) }
-    var size by remember { mutableStateOf<Long?>(null) }
+    var storage by remember { mutableStateOf<ArchiveStorage?>(null) }
     var backup by remember { mutableStateOf<LibraryBackup?>(null) }
     var backupWork by remember { mutableStateOf<String?>(null) }
     var cleaning by remember { mutableStateOf(false) }
     var clearWebDialog by rememberSaveable { mutableStateOf(false) }
     var clearingWeb by remember { mutableStateOf(false) }
 
-    LaunchedEffect(model) { size = model.archive.cacheSize() }
+    LaunchedEffect(model) { storage = model.archive.storageUsage() }
+    val backupFile = remember(context.cacheDir) { File(context.cacheDir, "library-backup-export.json") }
+    val backupScope = rememberCoroutineScope()
 
     fun write(uri: Uri, contents: String) {
         context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(contents.toByteArray(Charsets.UTF_8)) }
@@ -93,25 +101,42 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
     fun workOnBackup(label: String, action: suspend () -> Unit) {
         if (backupWork != null) return
         backupWork = label
-        model.action {
-            try { action() } finally { backupWork = null }
+        backupScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                model.notice(failure.message?.take(140) ?: "书架备份操作未完成")
+            } finally {
+                backupWork = null
+            }
         }
     }
 
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) workOnBackup("正在导出书架备份") {
-            val contents = model.library.export()
-            withContext(Dispatchers.IO) { write(uri, contents) }
-            model.notice("已导出备份")
+        workOnBackup("正在导出书架备份") {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (uri != null) {
+                        if (!backupFile.isFile) throw IOException("备份临时文件已清理，请重新导出")
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                            backupFile.inputStream().use { it.copyTo(output) }
+                        } ?: throw IOException("无法写入所选文件")
+                    }
+                } finally {
+                    backupFile.delete()
+                }
+            }
+            if (uri != null) model.notice("已导出备份")
         }
     }
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) workOnBackup("正在检查备份文件") {
-            val data = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { readBounded(it, 20 * 1024 * 1024) }
-                    ?: throw java.io.IOException("无法读取所选文件")
+            backup = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { model.library.extract(it) }
+                    ?: throw IOException("无法读取所选文件")
             }
-            backup = model.library.extract(data.toString(Charsets.UTF_8))
         }
     }
     val exportNotes = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
@@ -182,20 +207,25 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
                 PreferenceRow("定时检查文库更新", "联网时每天尝试刷新站方 RSS") {
                     Switch(prefs.autoRefresh, { value -> model.action { model.app.setPeriodicRefresh(value) } })
                 }
-                PreferenceRow("已占用空间", size?.let { android.text.format.Formatter.formatShortFileSize(context, it) }.orEmpty()) {
-                    TextButton(enabled = size != null && !cleaning, onClick = {
+                val usage = storage
+                fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
+                val details = usage?.let {
+                    "临时缓存 ${size(it.cache)}\n离线文献 ${size(it.offline)}\n待续传文件 ${size(it.partial)}"
+                }.orEmpty()
+                PreferenceRow("文献存储", details) {
+                    TextButton(enabled = usage != null && !cleaning, onClick = {
                         cleaning = true
                         model.action {
                             try {
                                 val freed = model.archive.trimCache(clear = true)
-                                size = model.archive.cacheSize()
+                                storage = model.archive.storageUsage()
                                 model.notice("已清理 ${android.text.format.Formatter.formatShortFileSize(context, freed)} 缓存")
                             } finally { cleaning = false }
                         }
                     }) { Text("清理缓存") }
                 }
                 if (cleaning) LoadingPanel("正在清理缓存")
-                else if (size == null) LoadingPanel("正在统计存储占用")
+                else if (usage == null) LoadingPanel("正在统计存储占用")
                 EntryRow(
                     stringResource(R.string.original_page_clear_data),
                     stringResource(R.string.original_page_clear_data_details),
@@ -206,7 +236,18 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
                 SectionTitle("备份与导出")
                 backupWork?.let { LoadingPanel(it) }
                 EntryRow("导出书架备份", "收藏、书签、笔记和阅读进度", Glyph.DOWNLOAD) {
-                    if (backupWork == null) exportBackup.launch("文库书架备份.json")
+                    workOnBackup("正在准备书架备份") {
+                        var pickerOpened = false
+                        try {
+                            withContext(Dispatchers.IO) {
+                                backupFile.outputStream().buffered().use { model.library.export(it) }
+                            }
+                            exportBackup.launch("文库书架备份.json")
+                            pickerOpened = true
+                        } finally {
+                            if (!pickerOpened) withContext(NonCancellable + Dispatchers.IO) { backupFile.delete() }
+                        }
+                    }
                 }
                 EntryRow("恢复书架备份", "选择备份文件后预览可导入的项目", Glyph.SHELF) {
                     if (backupWork == null) importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))

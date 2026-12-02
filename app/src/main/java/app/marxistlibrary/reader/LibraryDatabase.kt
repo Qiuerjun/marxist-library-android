@@ -12,6 +12,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.migration.AutoMigrationSpec
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -233,6 +234,7 @@ interface LibraryDao {
     @Query("SELECT * FROM downloads WHERE id = :id") fun task(id: Int): DownloadTask?
     @Query("SELECT * FROM downloads WHERE `key` = :key") fun task(key: String): DownloadTask?
     @Query("SELECT * FROM downloads ORDER BY updatedAt DESC") fun tasks(): Flow<List<DownloadTask>>
+    @Query("SELECT * FROM downloads WHERE state IN ('QUEUED', 'WAITING', 'RUNNING')") fun activeDownloads(): List<DownloadTask>
     @Query("SELECT * FROM downloads WHERE id = :id") fun observeTask(id: Int): Flow<DownloadTask?>
     @Query("DELETE FROM downloads WHERE id = :id") fun removeTask(id: Int)
 
@@ -241,11 +243,30 @@ interface LibraryDao {
     @Query("SELECT * FROM download_items WHERE taskId = :taskId ORDER BY rowid") fun observeItems(taskId: Int): Flow<List<DownloadItem>>
     @Query("DELETE FROM download_items WHERE taskId = :taskId") fun removeItems(taskId: Int)
     @Query("SELECT EXISTS(SELECT 1 FROM download_items WHERE path = :path AND digest = :digest)") fun isPinned(path: String, digest: String): Boolean
+    @Query("SELECT * FROM pages WHERE EXISTS(SELECT 1 FROM download_items WHERE path = pages.path AND digest = pages.digest)")
+    fun offlinePages(): List<SavedPage>
     @Query("UPDATE download_items SET digest = '', error = :error WHERE path = :path AND digest = :digest") fun invalidateItems(path: String, digest: String, error: String)
     @Query("SELECT DISTINCT taskId FROM download_items WHERE path = :path AND digest = :digest") fun relatedTasks(path: String, digest: String): List<Int>
 
     @Insert fun indexParagraphs(paragraphs: List<Paragraph>)
     @Query("DELETE FROM paragraphs WHERE path = :path") fun removeParagraphs(path: String)
+    @Transaction
+    fun replaceParagraphs(path: String, paragraphs: Sequence<Paragraph>) {
+        removeParagraphs(path)
+        paragraphs.chunked(128).forEach(::indexParagraphs)
+    }
+
+    @Query("DELETE FROM paragraphs WHERE path = :path AND NOT EXISTS(SELECT 1 FROM download_items WHERE path = paragraphs.path AND digest = paragraphs.digest)")
+    fun removeUnpinnedParagraphs(path: String)
+
+    @Transaction
+    fun removeDownload(id: Int): Set<String> {
+        val released = items(id).filter { it.digest.isNotBlank() }.map { it.path }.toSet()
+        removeItems(id)
+        removeTask(id)
+        released.forEach(::removeUnpinnedParagraphs)
+        return released
+    }
     @Query(
         "SELECT paragraphs.rowid AS id, paragraphs.path, paragraphs.digest, paragraphs.anchor, " +
             "paragraphs.text, pages.title FROM paragraphs " +

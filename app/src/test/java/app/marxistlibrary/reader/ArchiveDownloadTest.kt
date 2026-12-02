@@ -86,7 +86,8 @@ class ArchiveDownloadTest {
         }.exceptionOrNull() as ArchiveProblem
         assertEquals(ConnectionIssue.WRONG_CONTENT, failure.issue)
         assertFalse(files.exists(PageFormat.PDF, digest(body)))
-        assertEquals(0L, files.ownedBytes())
+        assertEquals(0L, files.usage(emptySet()).cache)
+        assertEquals(0L, files.usage(emptySet()).partial)
     }
 
     private fun archive() = ArchiveFiles(object : ContextWrapper(null) {

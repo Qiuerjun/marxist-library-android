@@ -2,6 +2,7 @@ package app.marxistlibrary.reader.reader
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,9 +29,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,7 @@ import app.marxistlibrary.reader.ui.MessagePanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -95,11 +99,31 @@ internal fun BasicPdfScreen(
                 else -> {
                     val width = maxWidth * scale
                     val height = width * (rendered.height.toFloat() / rendered.width)
+                    val heightPx = with(LocalDensity.current) { height.toPx().coerceAtLeast(1f) }
                     val image = remember(rendered) { rendered.asImageBitmap() }
-                    key(shownPage) {
-                        val initialScroll = with(LocalDensity.current) { (height * (offset / 10_000f)).roundToPx() }
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState(initialScroll))
-                            .horizontalScroll(rememberScrollState())) {
+                    key(shownPage, heightPx) {
+                        val scroll = rememberScrollState((heightPx * (offset / 10_000f)).toInt())
+                        LaunchedEffect(scroll, heightPx) {
+                            snapshotFlow {
+                                scroll.value.takeIf { !scroll.isScrollInProgress && scroll.maxValue != Int.MAX_VALUE }
+                            }.filterNotNull().collect { top ->
+                                offset = (top / heightPx * 10_000).toInt().coerceIn(0, 10_000)
+                                onPosition(PdfPosition(shownPage, offset))
+                            }
+                        }
+                        val horizontal = if (scale > 1f) Modifier.horizontalScroll(rememberScrollState())
+                        else Modifier.pointerInput(shownPage, book?.count) {
+                            var drag = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { drag = 0f },
+                                onDragEnd = {
+                                    val threshold = minOf(48.dp.toPx(), size.width * 0.18f)
+                                    if (drag < -threshold && shownPage < (book?.count ?: shownPage)) go(shownPage + 1)
+                                    if (drag > threshold && shownPage > 1) go(shownPage - 1)
+                                }
+                            ) { _, amount -> drag += amount }
+                        }
+                        Column(Modifier.fillMaxSize().then(horizontal).verticalScroll(scroll)) {
                             Image(image, "第 $shownPage 页", Modifier.requiredSize(width, height))
                         }
                     }

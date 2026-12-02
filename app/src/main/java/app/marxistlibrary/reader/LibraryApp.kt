@@ -43,7 +43,7 @@ class LibraryApp : Application(), Configuration.Provider {
     val settings by lazy { Settings(this) }
     val chinese by lazy { assets.open("chinese-variants.tsv").bufferedReader().useLines(ChineseText::fromLines) }
     val mirrors by lazy { Mirrors(this, database.library(), settings, http) }
-    val archive by lazy { Archive(database, SeedCatalog(this, chinese), ArchiveFiles(this), chinese, settings, mirrors, http) }
+    val archive by lazy { Archive(database, SeedCatalog(this, chinese), ArchiveFiles(this), chinese, settings, mirrors, http, scope) }
     val downloads by lazy { Downloads(this, database, archive, mirrors, settings) }
     val library by lazy { ReadingLibrary(database) }
     private val http by lazy { ArchiveHttp(useSystemProxy = { settings.current().useSystemProxy }) }
@@ -56,6 +56,8 @@ class LibraryApp : Application(), Configuration.Provider {
         scope.launch {
             archive.installSeed()
             runCatching { archive.trimCache() }
+            launch { runCatching { downloads.restoreInterrupted() } }
+            launch { runCatching { archive.refreshOfflineIndex() } }
             if (mirrors.online() && database.library().page("/chinese/") == null) {
                 runCatching { archive.refreshCatalog() }
             }

@@ -55,7 +55,8 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
     val context = LocalContext.current
     val browserLabel = stringResource(R.string.original_page_browser)
     val browserUnavailable = stringResource(R.string.app_update_link_failed)
-    val initial = remember(address) { originalPageAddress(address)?.trustedOriginalPage()?.toString() }
+    val addressed = remember(address) { originalPageAddress(address) }
+    val initial = remember(addressed) { addressed?.trustedOriginalPage()?.toString() }
     var current by rememberSaveable(address) { mutableStateOf(initial.orEmpty()) }
     var web by remember(address) { mutableStateOf<WebView?>(null) }
     var lastPage by remember(address) { mutableStateOf<String?>(null) }
@@ -69,7 +70,10 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
         if (!openWebsite(context, url)) notice(browserUnavailable)
     }
 
-    fun browser() = openBrowser(fileLink ?: current)
+    fun browser() {
+        if (initial == null) external = addressed
+        else openBrowser(fileLink ?: current)
+    }
 
     fun backPage() {
         val displayed = lastPage
@@ -104,11 +108,11 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
     }
 
     BackHandler { backPage() }
-    val host = originalPageAddress(fileLink ?: current)?.host.orEmpty()
+    val host = originalPageAddress(fileLink ?: current)?.host ?: addressed?.host.orEmpty()
     Column(Modifier.fillMaxSize()) {
         Toolbar(host.ifBlank { stringResource(R.string.original_page_title) }, ::backPage) {
-            IconAction(Glyph.REFRESH, stringResource(R.string.original_page_reload), action = ::reload)
-            TextButton(onClick = ::browser) { Text(browserLabel) }
+            if (initial != null) IconAction(Glyph.REFRESH, stringResource(R.string.original_page_reload), action = ::reload)
+            TextButton(onClick = ::browser, enabled = addressed != null) { Text(browserLabel) }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!rendererGone && initial != null) {
@@ -231,6 +235,9 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
                         if (fileLink != null) {
                             MessagePanel(stringResource(R.string.original_page_file),
                                 action = browserLabel, onAction = ::browser)
+                        } else if (initial == null && addressed != null) {
+                            MessagePanel(stringResource(R.string.original_page_external_title),
+                                stringResource(R.string.original_page_external_host, addressed.host), browserLabel, ::browser)
                         } else {
                             MessagePanel(stringResource(R.string.original_page_unavailable), error.orEmpty(),
                                 stringResource(R.string.original_page_retry), ::reload)

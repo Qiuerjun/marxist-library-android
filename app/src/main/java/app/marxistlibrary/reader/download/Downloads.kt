@@ -11,6 +11,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -22,6 +23,7 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -58,6 +60,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -67,6 +70,11 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 data class DownloadProgress(val generation: Int, val title: String, val archive: ArchiveProgress, val savedBytes: Long = 0)
+
+private fun DownloadTask.largeTransfer() = recursive || total >= 5 ||
+    root.substringBefore('?').let { it.endsWith(".pdf", ignoreCase = true) || it.endsWith(".epub", ignoreCase = true) }
+
+private fun illustrationMessage(count: Int) = if (count == 0) "" else "正文可离线，$count 张插图待补"
 
 // A task has one generation. Pause and cancel invalidate any older worker's state updates.
 class Downloads(
@@ -118,15 +126,7 @@ class Downloads(
 
     suspend fun remove(id: Int) {
         pause(id, cancel = true)
-        val released = withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val entries = dao.items(id)
-                dao.removeItems(id)
-                dao.removeTask(id)
-                entries.forEach { if (!dao.isPinned(it.path, it.digest)) dao.removeParagraphs(it.path) }
-                entries.filter { it.digest.isNotBlank() }.map { it.path }.toSet()
-            }
-        }
+        val released = withContext(Dispatchers.IO) { dao.removeDownload(id) }
         archive.trimCache(releasedPaths = released)
     }
 
@@ -147,9 +147,7 @@ class Downloads(
 
     private suspend fun schedule(task: DownloadTask, immediate: Boolean) {
         val wifi = settings.current().wifiOnly
-        val large = task.recursive || task.total >= 5 || task.root.substringBefore('?').endsWith(".pdf") ||
-            task.root.substringBefore('?').endsWith(".epub")
-        if (large && immediate && Build.VERSION.SDK_INT >= 34) {
+        if (task.largeTransfer() && immediate && Build.VERSION.SDK_INT >= 34) {
             val info = JobInfo.Builder(nativeId(task.id), ComponentName(context, TransferJob::class.java))
                 .setUserInitiated(true)
                 .setExtras(PersistableBundle().apply {
@@ -180,6 +178,23 @@ class Downloads(
     suspend fun deferToWorker(id: Int, generation: Int) {
         val task = withContext(Dispatchers.IO) { dao.task(id) } ?: return
         if (task.generation == generation && task.state in Active) schedule(task, immediate = false)
+    }
+
+    internal suspend fun restoreInterrupted() = withContext(Dispatchers.IO) {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        val work = WorkManager.getInstance(context)
+        val wifi = settings.current().wifiOnly
+        for (task in dao.activeDownloads()) {
+            val native = scheduler.getPendingJob(nativeId(task.id))
+            if (native?.extras?.getInt("generation") == task.generation) continue
+            if (work.getWorkInfosForUniqueWorkFlow(workerName(task.id, task.generation)).first().any { !it.state.isFinished }) continue
+            if (task.state == "RUNNING") status(task, "WAITING", "等待恢复下载", retryAt = task.retryAt)
+            scheduleWorker(task, wifi)
+        }
+    }
+
+    internal suspend fun largeWork(id: Int, generation: Int): DownloadTask? = withContext(Dispatchers.IO) {
+        dao.task(id)?.takeIf { it.generation == generation && it.state in Active && it.largeTransfer() }
     }
 
     internal suspend fun recordFailure(id: Int, generation: Int, failure: Exception) = withContext(Dispatchers.IO) {
@@ -220,11 +235,12 @@ class Downloads(
         status(task, "RUNNING")
         val seen = mutableSetOf<String>()
         val directory = task.root.substringBefore('?').substringBeforeLast('/') + "/"
-        val savedFiles = archive.downloadedFiles(dao.items(task.id).filter { it.digest.isNotBlank() }).toMutableSet()
+        val savedFiles = archive.downloadedFiles(dao.items(task.id).filter { it.digest.isNotBlank() })
+            .filterTo(mutableSetOf()) { it.isFile }
         var savedBytes = savedFiles.sumOf { it.length() }
         while (dao.task(task.id)?.generation == task.generation) {
             val current = dao.items(task.id)
-            val item = current.firstOrNull { it.digest.isBlank() && it.path !in seen } ?: break
+            val item = current.firstOrNull { (it.digest.isBlank() || it.error.isNotBlank()) && it.path !in seen } ?: break
             seen += item.path
             val wifiOnly = settings.current().wifiOnly
             val network = selectedNetwork ?: mirrors.activeNetwork()
@@ -261,16 +277,32 @@ class Downloads(
                 saveItem(task, item.copy(error = "目录较大，请选择卷册或章节下载"), emptyList())
                 continue
             }
+            val pending = archive.missingIllustrations(page).size
+            val readable = item.copy(digest = page.digest, discovered = true, error = illustrationMessage(pending))
+            if (item.digest != page.digest && page.format == PageFormat.ARTICLE) {
+                showProgress(task, item.title, ArchiveProgress(ArchiveStage.INDEX), savedBytes)
+            }
+            val paragraphs = if (item.digest != page.digest) archive.paragraphs(page) else null
+            saveItem(task, readable, children, paragraphs)
+            if (pending > 0 || page.details.cover != null) {
+                showProgress(task, item.title, ArchiveProgress(ArchiveStage.DOWNLOAD), savedBytes)
+                try {
+                    archive.saveIllustrations(page, if (wifiOnly) network else null)
+                } catch (failure: ArchiveProblem) {
+                    if (failure.issue != ConnectionIssue.NO_SPACE) throw failure
+                    status(task, "PAUSED", failure.issue.label)
+                    return false
+                }
+                val remaining = archive.missingIllustrations(page).size
+                if (remaining != pending) saveItem(task, readable.copy(error = illustrationMessage(remaining)), emptyList())
+            }
             savedBytes += archive.files.resources(page.format, page.digest, page.details)
-                .filter(savedFiles::add).sumOf { it.length() }
-            if (page.format == PageFormat.ARTICLE) showProgress(task, item.title, ArchiveProgress(ArchiveStage.INDEX), savedBytes)
-            val paragraphs = archive.paragraphs(page)
-            saveItem(task, item.copy(digest = page.digest, discovered = true, error = ""), children, paragraphs)
+                .filter { it.isFile }.filter(savedFiles::add).sumOf { it.length() }
             val latest = dao.items(task.id)
             progress(latest.count { it.digest.isNotBlank() }, latest.size)
         }
         val all = dao.items(task.id)
-        val failures = all.filter { it.digest.isBlank() }
+        val failures = all.filter { it.digest.isBlank() || it.error.isNotBlank() }
         val state = when {
             failures.isEmpty() && all.isNotEmpty() -> "COMPLETED"
             all.any { it.digest.isNotBlank() } -> "PARTIAL"
@@ -288,14 +320,13 @@ class Downloads(
         }
     }
 
-    private suspend fun saveItem(task: DownloadTask, item: DownloadItem, chapters: List<Chapter>, paragraphs: List<Paragraph>? = null) {
+    private suspend fun saveItem(task: DownloadTask, item: DownloadItem, chapters: List<Chapter>, paragraphs: Sequence<Paragraph>? = null) {
         database.withTransaction {
             val latest = dao.task(task.id) ?: return@withTransaction
             if (latest.generation != task.generation) return@withTransaction
             dao.putDownloadItems(listOf(item) + chapters.map { DownloadItem(task.id, it.ref.path, it.title) })
             if (paragraphs != null) {
-                dao.removeParagraphs(item.path)
-                dao.indexParagraphs(paragraphs)
+                dao.replaceParagraphs(item.path, paragraphs)
             }
             val items = dao.items(task.id)
             dao.putTask(latest.copy(total = items.size, count = items.count { it.digest.isNotBlank() }, updatedAt = System.currentTimeMillis()))
@@ -333,7 +364,12 @@ class DownloadWork(context: Context, parameters: WorkerParameters) : CoroutineWo
         val generation = inputData.getInt("generation", 0)
         val selectedNetwork = if (Build.VERSION.SDK_INT >= 28) network else null
         return try {
-            val retry = app.downloads.run(id, generation, selectedNetwork) { _, _ -> }
+            val large = app.downloads.largeWork(id, generation)
+            val foreground = large != null && startTransferNotice(id, large.count, large.total)
+            val retry = app.downloads.run(id, generation, selectedNetwork) { done, total ->
+                if (foreground) applicationContext.getSystemService(NotificationManager::class.java)
+                    .notify(65_000 + id, transferNotice(applicationContext, id, done, total))
+            }
             if (retry) Result.retry() else Result.success()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -341,6 +377,20 @@ class DownloadWork(context: Context, parameters: WorkerParameters) : CoroutineWo
             currentCoroutineContext().ensureActive()
             app.downloads.recordFailure(id, generation, failure)
             Result.failure()
+        }
+    }
+
+    private suspend fun startTransferNotice(id: Int, done: Int, total: Int): Boolean {
+        val notice = transferNotice(applicationContext, id, done, total)
+        val info = if (Build.VERSION.SDK_INT >= 29) {
+            ForegroundInfo(65_000 + id, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else ForegroundInfo(65_000 + id, notice)
+        return try {
+            setForeground(info)
+            true
+        } catch (failure: IllegalStateException) {
+            Log.w("ArchiveDownloads", "Background start deferred for download $id", failure)
+            false
         }
     }
 }
@@ -395,9 +445,9 @@ class TransferJob : JobService() {
             failed = { app.downloads.recordFailure(id, generation, it) },
             finished = { jobFinished(params, false) }
         ) {
-            setNotification(params, params.jobId, notice(id, 0, 0), JOB_END_NOTIFICATION_POLICY_REMOVE)
+            setNotification(params, params.jobId, transferNotice(this, id, 0, 0), JOB_END_NOTIFICATION_POLICY_REMOVE)
             val retry = app.downloads.run(id, generation, params.network) { complete, total ->
-                getSystemService(NotificationManager::class.java).notify(params.jobId, notice(id, complete, total))
+                getSystemService(NotificationManager::class.java).notify(params.jobId, transferNotice(this, id, complete, total))
             }
             if (retry) app.downloads.deferToWorker(id, generation)
         }
@@ -414,16 +464,17 @@ class TransferJob : JobService() {
         super.onDestroy()
     }
 
-    private fun notice(id: Int, done: Int, total: Int): Notification {
-        val channel = "archive-downloads"
-        getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(channel, "离线下载", NotificationManager.IMPORTANCE_LOW))
-        val intent = Intent(this, MainActivity::class.java).putExtra("download_task", id)
-        val open = PendingIntent.getActivity(this, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, channel).setSmallIcon(R.drawable.ic_library)
-            .setContentTitle("正在下载文库文献")
-            .setContentText(if (total == 0) "正在准备" else "$done / $total 个页面")
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .setProgress(total, done, total == 0).build()
-    }
+}
+
+private fun transferNotice(context: Context, id: Int, done: Int, total: Int): Notification {
+    val channel = "archive-downloads"
+    context.getSystemService(NotificationManager::class.java)
+        .createNotificationChannel(NotificationChannel(channel, "离线下载", NotificationManager.IMPORTANCE_LOW))
+    val intent = Intent(context, MainActivity::class.java).putExtra("download_task", id)
+    val open = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    return Notification.Builder(context, channel).setSmallIcon(R.drawable.ic_library)
+        .setContentTitle("正在下载文库文献")
+        .setContentText(if (total == 0) "正在准备" else "$done / $total 个页面")
+        .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+        .setProgress(total, done, total == 0).build()
 }

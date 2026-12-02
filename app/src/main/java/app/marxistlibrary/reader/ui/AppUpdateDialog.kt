@@ -19,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marxistlibrary.reader.R
@@ -75,7 +77,7 @@ internal fun AppUpdateDialog(updates: AppUpdates, onDismiss: () -> Unit) {
                             current.release.apk == null -> Text(stringResource(R.string.app_update_missing_apk))
                             else -> Button(onClick = updates::download) { Text(stringResource(R.string.app_update_download)) }
                         }
-                        if (current.release.notes.isNotBlank()) Text(current.release.notes)
+                        ReleaseNotes(current.release.notes)
                     }
                     is AppUpdateStatus.Downloading -> {
                         val progress by current.progress.collectAsStateWithLifecycle()
@@ -114,4 +116,19 @@ internal fun AppUpdateDialog(updates: AppUpdates, onDismiss: () -> Unit) {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.about_close)) }
         }
     )
+}
+
+private val ReleaseHeading = Regex("^#{1,6} +")
+
+@Composable
+private fun ReleaseNotes(notes: String) {
+    for (line in notes.lineSequence().map(String::trim).filter(String::isNotBlank)) {
+        val prefix = ReleaseHeading.find(line)
+        when {
+            prefix != null -> Text(line.removeRange(prefix.range), Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleSmall)
+            line.startsWith("- ") || line.startsWith("* ") -> Text("• " + line.drop(2))
+            else -> Text(line)
+        }
+    }
 }

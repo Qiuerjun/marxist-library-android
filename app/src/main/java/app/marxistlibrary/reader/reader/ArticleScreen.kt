@@ -41,6 +41,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,13 +71,17 @@ import app.marxistlibrary.reader.ui.EntryRow
 import app.marxistlibrary.reader.ui.Glyph
 import app.marxistlibrary.reader.ui.IconAction
 import app.marxistlibrary.reader.ui.LoadingPanel
+import app.marxistlibrary.reader.ui.MessagePanel
 import app.marxistlibrary.reader.ui.LocalReaderColors
 import app.marxistlibrary.reader.ui.SectionTitle
 import app.marxistlibrary.reader.ui.SliderSetting
 import app.marxistlibrary.reader.ui.Toolbar
 import app.marxistlibrary.reader.ui.TypographyOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -146,7 +151,8 @@ fun TextReader(
     anchorPrefix: String, asset: (String) -> ReaderAsset?, reloadImages: Boolean = false,
     siblings: List<Chapter> = emptyList(), previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
     openChapter: (Chapter) -> Unit = {}, onLink: (Uri) -> Unit,
-    back: () -> Unit, download: () -> Unit, favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit
+    back: () -> Unit, download: () -> Unit, favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit,
+    searchBook: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
@@ -170,6 +176,8 @@ fun TextReader(
         else previousLocation?.let { TextAnchor(it.anchor.removePrefix(anchorPrefix), it.quote, it.offset) } ?: TextAnchor()
     }
     var browser by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderWeb?>(null) }
+    var rendererFailed by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
+    val readingScope = rememberCoroutineScope()
     var sheet by rememberSaveable { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var immersive by rememberSaveable { mutableStateOf(false) }
@@ -201,22 +209,26 @@ fun TextReader(
     }
 
     fun capture(nextAction: () -> Unit) {
+        if (leaving) return
         val web = browser
         if (web == null) {
             nextAction()
             return
         }
-        if (leaving) return
         leaving = true
         val at = System.currentTimeMillis()
         web.capture { anchor ->
             val savedAnchor = anchor ?: location?.anchor
-            model.action {
+            readingScope.launch {
                 try {
                     savedAnchor?.let { model.library.save(record(it, at)) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    model.notice("暂时无法保存阅读位置")
                 } finally {
                     leaving = false
-                    nextAction()
+                    if (isActive) nextAction()
                 }
             }
         }
@@ -285,6 +297,12 @@ fun TextReader(
             }
             IconAction(Glyph.MORE, "阅读操作") { expanded = true }
             DropdownMenu(expanded, { expanded = false }) {
+                if (searchBook != null) {
+                    DropdownMenuItem(text = { Text("全书查找") }, onClick = {
+                        expanded = false
+                        capture(searchBook)
+                    })
+                }
                 listOf<Pair<String, () -> Unit>>(
                     (if (saved) "取消收藏" else "收藏文献") to favorite,
                     (if (page.downloaded) "管理离线下载" else "离线下载") to download,
@@ -311,7 +329,10 @@ fun TextReader(
         BoxWithConstraints(Modifier.weight(1f)) {
             val wide = maxWidth >= 840.dp
             val start = initial
-            if (start == null) LoadingPanel("正在恢复阅读位置")
+            if (rendererFailed) {
+                MessagePanel("系统已释放正文渲染窗口", "可以从最近的阅读位置重新打开",
+                    "重新打开", { rendererFailed = false })
+            } else if (start == null) LoadingPanel("正在恢复阅读位置")
             else Row(Modifier.fillMaxSize()) {
                 if (!immersive && wide && (contents.isNotEmpty() || siblings.isNotEmpty())) {
                     Surface(Modifier.width(265.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -337,11 +358,24 @@ fun TextReader(
                                     }
                                     browser = opened
                                 },
+                                onRendererGone = {
+                                    browser = null
+                                    initial = location?.anchor ?: initial
+                                    footnote = null
+                                    location = location?.copy(atFootnote = false)
+                                    match = 0 to 0
+                                    speaker?.pause()
+                                    if (sheet == "contents") sheet = ""
+                                    rendererFailed = true
+                                },
                                 onFind = { index, count -> match = index to count }
                             )
                         },
                         modifier = Modifier.weight(1f).fillMaxSize(),
-                        onRelease = { web -> web.close() }
+                        onRelease = { web ->
+                            if (browser === web) browser = null
+                            web.close()
+                        }
                     )
                 }
             }

@@ -52,6 +52,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     val transfers by model.downloads.transfers.collectAsStateWithLifecycle()
     val tabs = listOf("收藏", "书签与笔记", "最近阅读", "下载")
     var selected by rememberSaveable { mutableStateOf(tabs.first()) }
+    var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<Bookmark?>(null) }
     val paths = when (selected) {
         "收藏" -> favorites.orEmpty().map { it.path }
@@ -61,19 +62,37 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     }.toSet()
     val formats = shelfFormats(model, paths)
     fun type(path: String) = (formats[path] ?: PageFormat.fromPath(path)).label
+    fun matches(path: String) = typeFilter == null || type(path) == typeFilter
     Column(Modifier.fillMaxSize()) {
         Toolbar("书架", actions = { IconAction(Glyph.SETTINGS, "设置与备份", action = settings) })
         Row(Modifier.padding(horizontal = 20.dp).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tabs.forEach { name -> FilterChip(selected == name, { selected = name }, { Text(name) }) }
+            tabs.forEach { name ->
+                FilterChip(selected == name, {
+                    selected = name
+                    typeFilter = null
+                }, { Text(name) })
+            }
+        }
+        if (paths.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = 20.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(typeFilter == null, { typeFilter = null }, { Text("全部类型") })
+                PageFormat.entries.forEach { format ->
+                    FilterChip(typeFilter == format.label, { typeFilter = format.label }, { Text(format.label) })
+                }
+            }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp)) {
+            if (paths.isNotEmpty() && paths.none(::matches)) {
+                item { MessagePanel("没有这个类型的文献", "可以切换筛选条件") }
+            }
             when (selected) {
                 "收藏" -> {
                     val known = favorites
                     if (known == null) item { LoadingPanel("正在读取收藏") }
                     else if (known.isEmpty()) item { MessagePanel("书架还没有收藏", "在目录或阅读器中点按收藏，将作品保存到这里") }
-                    items(known.orEmpty(), key = { it.key }) { item ->
+                    items(known.orEmpty().filter { matches(it.path) }, key = { it.key }) { item ->
                         ShelfRow(item.title, item.author, Glyph.BOOK, type(item.path),
                             open = { open(DocumentRoute(item.path, item.anchor, title = item.title)) },
                             menu = listOf("取消收藏" to {
@@ -88,7 +107,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     else item {
                         AssistChip(onClick = settings, label = { Text("导出笔记与备份") }, leadingIcon = { GlyphIcon(Glyph.LINK, size = 16.dp) })
                     }
-                    items(known.orEmpty(), key = { it.id }) { item ->
+                    items(known.orEmpty().filter { matches(it.path) }, key = { it.id }) { item ->
                         val markType = when {
                             item.note.isNotBlank() -> "笔记"
                             item.selection.isNotBlank() -> "高亮"
@@ -107,7 +126,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     val known = recent
                     if (known == null) item { LoadingPanel("正在读取最近阅读") }
                     else if (known.isEmpty()) item { MessagePanel("还没有阅读记录", "从文库打开一篇作品，阅读位置会自动保存") }
-                    items(known.orEmpty(), key = { it.edition }) { item ->
+                    items(known.orEmpty().filter { matches(it.path) }, key = { it.edition }) { item ->
                         ShelfRow(item.title, friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()), Glyph.BOOK, type(item.path),
                             open = { open(DocumentRoute.from(item)) },
                             menu = listOf("移除最近阅读" to { model.action { model.library.removePosition(item.edition) } }))
@@ -117,7 +136,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     val known = downloads
                     if (known == null) item { LoadingPanel("正在读取离线下载") }
                     else if (known.isEmpty()) item { MessagePanel("还没有下载", "下载文献后，可在离线时从这里打开") }
-                    items(known.orEmpty(), key = { it.id }) { item ->
+                    items(known.orEmpty().filter { matches(it.root) }, key = { it.id }) { item ->
                         val current = transfers[item.id]?.takeIf { item.state == "RUNNING" && it.generation == item.generation }
                         val percent = current?.archive?.fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
                         val detail = current?.let { it.archive.stage.label + percent } ?: downloadLabel(item)
@@ -217,7 +236,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
             items(items, key = { it.path }) { item ->
                 val ready = item.digest.isNotBlank()
                 if (ready) {
-                    EntryRow(item.title, "已离线保存", Glyph.CHECK, type = type(item.path)) {
+                    EntryRow(item.title, item.error.ifBlank { "已离线保存" }, Glyph.CHECK, type = type(item.path)) {
                         open(DocumentRoute(item.path, edition = entry.root, title = item.title))
                     }
                 } else {

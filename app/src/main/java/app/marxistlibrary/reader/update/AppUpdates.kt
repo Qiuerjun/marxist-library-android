@@ -14,11 +14,13 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -39,6 +41,7 @@ internal data class UpdateProgress(val received: Long = 0, val verifying: Boolea
 internal class AppUpdates(private val context: Context, private val scope: CoroutineScope) {
     private val github = GitHubReleases()
     private val manager = context.packageManager
+    private val updateDirectory = File(context.cacheDir, "app-updates")
     @Suppress("DEPRECATION")
     private val signingFlags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     @Suppress("DEPRECATION")
@@ -59,11 +62,10 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
             mutableStatus.value = try {
                 val current = ReleaseVersion.parse(currentVersion)
                     ?: throw UpdateProblem("暂时无法识别当前应用的版本号")
-                val release = github.latest()
-                when {
-                    release == null -> AppUpdateStatus.NoRelease
-                    release.version > current -> AppUpdateStatus.Available(release)
-                    else -> AppUpdateStatus.Current(release)
+                val ready = withContext(Dispatchers.IO) { recoverPending(current) }
+                ready ?: when (val release = github.latest()) {
+                    null -> AppUpdateStatus.NoRelease
+                    else -> if (release.version > current) AppUpdateStatus.Available(release) else AppUpdateStatus.Current(release)
                 }
             } catch (problem: IOException) {
                 AppUpdateStatus.Failed(problem.detail("暂时无法连接 GitHub，请检查网络或打开发布页"))
@@ -82,7 +84,7 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
             try {
                 val file = github.download(
                     asset,
-                    File(context.cacheDir, "app-updates"),
+                    updateDirectory,
                     received = { progress.value = UpdateProgress(it) }
                 ) { candidate ->
                     progress.value = UpdateProgress(asset.size, verifying = true)
@@ -107,7 +109,9 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
     fun install(activity: Context) {
         val ready = mutableStatus.value as? AppUpdateStatus.Ready ?: return
         if (!ready.apk.isFile) {
-            mutableStatus.value = AppUpdateStatus.Available(ready.release, "更新缓存已清理，请重新下载")
+            mutableStatus.value = if (ready.release.apk != null) {
+                AppUpdateStatus.Available(ready.release, "更新缓存已清理，请重新下载")
+            } else AppUpdateStatus.Failed("更新缓存已清理，请重新检查更新")
             return
         }
         try {
@@ -136,11 +140,31 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyPackage(file: File, release: GitHubRelease) {
-        val candidate = manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
+    private fun packageIn(file: File): PackageInfo = manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
             ?: throw UpdateProblem("下载的文件不是有效的 Android 安装包")
+
+    private fun recoverPending(current: ReleaseVersion): AppUpdateStatus.Ready? {
+        if (!allowsDownload) return null
+        val file = File(updateDirectory, PendingUpdateApk)
+        if (!file.isFile || file.length() !in 1..MaxUpdateApkBytes) return null
+        // The file is published only after download verification. Verify it again after process death.
+        return try {
+            val candidate = packageIn(file)
+            val version = ReleaseVersion.parse(candidate.versionName)?.takeIf { it > current } ?: return null
+            verifyPackage(candidate, version)
+            AppUpdateStatus.Ready(GitHubRelease(version, ProjectReleases, "", null), file)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    private fun verifyPackage(file: File, release: GitHubRelease) = verifyPackage(packageIn(file), release.version)
+
+    private fun verifyPackage(candidate: PackageInfo, version: ReleaseVersion) {
         if (candidate.packageName != context.packageName) throw UpdateProblem("安装包的应用包名与当前版本不符")
-        if (ReleaseVersion.parse(candidate.versionName) != release.version) throw UpdateProblem("安装包版本与 GitHub 发布标签不符")
+        if (ReleaseVersion.parse(candidate.versionName) != version) throw UpdateProblem("安装包版本与 GitHub 发布标签不符")
         if (PackageInfoCompat.getLongVersionCode(candidate) <= PackageInfoCompat.getLongVersionCode(installed)) {
             throw UpdateProblem("安装包的内部版本号未高于当前版本")
         }

@@ -9,8 +9,16 @@ import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.sources.ArchiveRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.FilterInputStream
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.time.Instant
 import java.util.UUID
 
@@ -25,6 +33,47 @@ data class LibraryBackup(
 
 private const val ClockSkewMillis = 5 * 60_000L
 private const val TitleLengthLimit = 500
+internal const val MaxLibraryBackupBytes = 64L * 1024 * 1024
+private val BackupJson = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
+
+// Count UTF-8 bytes on both paths so a successful export always fits the same import boundary.
+@OptIn(ExperimentalSerializationApi::class)
+internal fun writeLibraryBackup(backup: LibraryBackup, output: OutputStream, now: Long, limit: Long = MaxLibraryBackupBytes) {
+    val bounded = object : FilterOutputStream(output) {
+        private var written = 0L
+        private fun reserve(size: Int) {
+            if (size > limit - written) throw IOException("书架备份超过可恢复的大小上限")
+            written += size
+        }
+        override fun write(value: Int) {
+            reserve(1)
+            out.write(value)
+        }
+        override fun write(bytes: ByteArray, offset: Int, size: Int) {
+            reserve(size)
+            out.write(bytes, offset, size)
+        }
+    }
+    BackupJson.encodeToStream(backup.checkForRestore(now), bounded)
+    bounded.flush()
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+internal fun readLibraryBackup(input: InputStream, now: Long, limit: Long = MaxLibraryBackupBytes): LibraryBackup {
+    val bounded = object : FilterInputStream(input) {
+        private var readBytes = 0L
+        private fun count(size: Int): Int {
+            if (size > 0) {
+                readBytes += size
+                if (readBytes > limit) throw IOException("书架备份超过可恢复的大小上限")
+            }
+            return size
+        }
+        override fun read(): Int = `in`.read().also { if (it >= 0) count(1) }
+        override fun read(bytes: ByteArray, offset: Int, size: Int): Int = count(`in`.read(bytes, offset, size))
+    }
+    return BackupJson.decodeFromStream<LibraryBackup>(bounded).checkForRestore(now)
+}
 
 internal fun LibraryBackup.checkForRestore(now: Long): LibraryBackup {
     val deadline = now + ClockSkewMillis
@@ -65,7 +114,6 @@ private fun sha(value: String) = value.length == 64 && value.all { it in '0'..'9
 // The device owns reading records. Export and restore operate on the same Room transaction.
 class ReadingLibrary(private val database: LibraryDatabase) {
     private val dao = database.library()
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     val favorites = dao.favorites()
     val bookmarks = dao.bookmarks()
     val history = dao.positions()
@@ -103,15 +151,16 @@ class ReadingLibrary(private val database: LibraryDatabase) {
 
     suspend fun removePosition(edition: String) = withContext(Dispatchers.IO) { dao.removePosition(edition) }
 
-    suspend fun export(): String = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            json.encodeToString(LibraryBackup(exportedAt = Instant.now().toString(),
-                favorites = dao.allFavorites(), bookmarks = dao.allBookmarks(), positions = dao.allPositions()))
+    suspend fun export(output: OutputStream) = withContext(Dispatchers.IO) {
+        val backup = database.withTransaction {
+            LibraryBackup(exportedAt = Instant.now().toString(),
+                favorites = dao.allFavorites(), bookmarks = dao.allBookmarks(), positions = dao.allPositions())
         }
+        writeLibraryBackup(backup, output, System.currentTimeMillis())
     }
 
-    suspend fun extract(input: String): LibraryBackup = withContext(Dispatchers.Default) {
-        json.decodeFromString<LibraryBackup>(input).checkForRestore(System.currentTimeMillis())
+    suspend fun extract(input: InputStream): LibraryBackup = withContext(Dispatchers.IO) {
+        readLibraryBackup(input, System.currentTimeMillis())
     }
 
     suspend fun merge(backup: LibraryBackup) = withContext(Dispatchers.IO) {

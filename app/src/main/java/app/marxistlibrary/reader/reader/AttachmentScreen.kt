@@ -5,18 +5,32 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.catalog.Chapter
@@ -24,10 +38,16 @@ import app.marxistlibrary.reader.catalog.OpenPage
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.openWebsite
 import app.marxistlibrary.reader.sources.ArchiveRef
+import app.marxistlibrary.reader.ui.EntryRow
+import app.marxistlibrary.reader.ui.Glyph
 import app.marxistlibrary.reader.ui.LoadingPanel
 import app.marxistlibrary.reader.ui.MessagePanel
+import app.marxistlibrary.reader.ui.SectionTitle
 import app.marxistlibrary.reader.ui.Toolbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -66,6 +86,8 @@ private fun EpubScreen(
     var wanted by rememberSaveable(file.path) { mutableStateOf("") }
     var quote by rememberSaveable(file.path) { mutableStateOf("") }
     var offset by rememberSaveable(file.path) { mutableStateOf(0) }
+    var showSearch by rememberSaveable(file.path) { mutableStateOf(false) }
+    var seek by remember(file.path) { mutableIntStateOf(0) }
     LaunchedEffect(book, route) {
         if (book != null && index < 0) {
             val recent = model.library.mostRecent(route.edition)?.takeIf { it.path == route.path }
@@ -99,9 +121,10 @@ private fun EpubScreen(
             offset = 0
             wanted = "epub:$target:$anchor"
             index = target
+            seek++
         }
     }
-    key(index, wanted) {
+    key(index, wanted, seek) {
         TextReader(
             model, page, route.copy(anchor = wanted, quote = quote, offset = offset,
                 title = "${page.title} · ${book.chapters[index].title}"),
@@ -114,8 +137,69 @@ private fun EpubScreen(
                     uri.lastPathSegment?.toIntOrNull()?.let { change(it, uri.fragment.orEmpty()) }
                 } else if (uri.host != "epub.invalid") openWebsite(context, uri.toString())
             },
-            back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal
+            back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal,
+            searchBook = { showSearch = true }
         )
+    }
+    if (showSearch) EpubSearchSheet(book, model.app.chinese::fold, { showSearch = false }) { match ->
+        showSearch = false
+        change(match.chapter, match.anchor)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EpubSearchSheet(
+    book: EpubBook, normalize: (String) -> String, dismiss: () -> Unit, open: (EpubMatch) -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val count = remember(book, query) { MutableStateFlow(0) }
+    val scanned by count.collectAsStateWithLifecycle()
+    var result by remember(book, query) { mutableStateOf<EpubSearchResult?>(null) }
+    var failed by remember(book, query) { mutableStateOf(false) }
+    val searchable = normalize(query).isNotBlank()
+    LaunchedEffect(book, query) {
+        if (!searchable) return@LaunchedEffect
+        delay(220)
+        try {
+            result = book.search(query, normalize) { count.value = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    ModalBottomSheet(onDismissRequest = dismiss) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding().padding(horizontal = 20.dp)) {
+            item {
+                SectionTitle("全书查找")
+                OutlinedTextField(query, { query = it.take(160) }, Modifier.fillMaxWidth(),
+                    singleLine = true, label = { Text("在此 EPUB 中搜索") })
+            }
+            val ready = result
+            when {
+                !searchable -> Unit
+                failed -> item { MessagePanel("暂时无法搜索这本书", "可返回章节继续阅读") }
+                ready == null -> item {
+                    LoadingPanel("正在搜索全书", "$scanned / ${book.chapters.size} 节",
+                        scanned.toFloat() / book.chapters.size)
+                }
+                else -> {
+                    item {
+                        val details = listOfNotNull(
+                            if (ready.matches.isEmpty()) "没有找到匹配" else "${ready.matches.size} 处匹配",
+                            if (ready.skipped > 0) "${ready.skipped} 节无法读取" else null,
+                            if (ready.limited) "已达到单次搜索上限" else null
+                        )
+                        Text(details.joinToString(" · "), Modifier.padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    items(ready.matches) { match ->
+                        EntryRow(book.chapters[match.chapter].title, match.text, Glyph.FIND) { open(match) }
+                    }
+                }
+            }
+        }
     }
 }
 

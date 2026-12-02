@@ -11,7 +11,10 @@ import java.security.MessageDigest
 data class ArchiveRef(val path: String, val anchor: String = "") {
     val key: String get() = if (anchor.isEmpty()) path else "$path#$anchor"
     val original: String
-        get() = MainSource.address(path).newBuilder().fragment(anchor.ifEmpty { null }).build().toString()
+        get() = address(MainSource)
+
+    fun address(source: Source): String =
+        source.address(path).newBuilder().fragment(anchor.ifEmpty { null }).build().toString()
 
     companion object {
         internal const val MaxPathLength = 2500

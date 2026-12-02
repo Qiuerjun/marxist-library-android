@@ -30,6 +30,7 @@ internal const val ProjectReleases = "$ProjectHomepage/releases"
 private const val LatestReleaseApi = "https://api.github.com/repos/$Repository/releases/latest"
 private val DownloadHosts = setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 internal const val MaxUpdateApkBytes = 128L * 1024 * 1024
+internal const val PendingUpdateApk = "update.apk"
 
 internal class UpdateProblem(message: String) : IOException(message)
 
@@ -175,7 +176,7 @@ internal class GitHubReleases(client: OkHttpClient = OkHttpClient()) {
     // Only a live download can replace the APK that will be offered to the installer.
     private suspend fun publishApk(temporary: File, directory: File): File = try {
         withContext(Dispatchers.IO) {
-            val destination = File(directory, "update.apk")
+            val destination = File(directory, PendingUpdateApk)
             Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
             destination
         }

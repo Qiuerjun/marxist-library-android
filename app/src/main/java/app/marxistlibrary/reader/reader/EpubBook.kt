@@ -6,6 +6,9 @@ import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.Heading
 import app.marxistlibrary.reader.sources.digest
 import app.marxistlibrary.reader.sources.readBounded
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.TextNode
 import org.xmlpull.v1.XmlPullParser
@@ -19,6 +22,8 @@ import java.util.zip.ZipFile
 data class EpubChapter(val title: String, val entry: String)
 data class EpubImage(val entry: String, val bytes: Int)
 data class EpubPage(val html: String, val headings: List<Heading>, val images: Map<String, EpubImage>)
+internal data class EpubMatch(val chapter: Int, val anchor: String, val text: String)
+internal data class EpubSearchResult(val matches: List<EpubMatch>, val skipped: Int, val limited: Boolean)
 
 internal class EpubImageBudget(private var remaining: Long = 32L * 1024 * 1024) {
     fun reserve(bytes: Long): Boolean {
@@ -79,6 +84,53 @@ class EpubBook private constructor(private val file: File, val chapters: List<Ep
         }
         val headings = ArchiveMarkup.contents(safe.body())
         EpubPage(safe.body().html(), headings, images)
+    }
+
+    // Reuse the reader's chapter anchors and scan text without opening image entries.
+    internal suspend fun search(
+        query: String, normalize: (String) -> String, progress: (Int) -> Unit
+    ): EpubSearchResult = withContext(Dispatchers.IO) {
+        val keyword = normalize(query)
+        if (keyword.isBlank()) return@withContext EpubSearchResult(emptyList(), 0, false)
+        val matches = mutableListOf<EpubMatch>()
+        var skipped = 0
+        var remaining = 128 * 1024 * 1024
+        var limited = false
+        ZipFile(file).use { zip ->
+            for ((index, chapter) in chapters.withIndex()) {
+                ensureActive()
+                val entry = zip.getEntry(chapter.entry)
+                if (remaining <= 0 || remaining < MaxText && (entry?.size ?: 0L) > remaining) {
+                    limited = true
+                    break
+                }
+                val bytes = try {
+                    required(zip, chapter.entry, minOf(remaining, MaxText))
+                } catch (_: IOException) {
+                    skipped++
+                    progress(index + 1)
+                    continue
+                }
+                remaining -= bytes.size
+                val document = ArchiveMarkup.cleanBookPage(bytes.toString(Charsets.UTF_8), base(chapter.entry).toString())
+                for (node in document.select("[data-reading-anchor]")) {
+                    ensureActive()
+                    val text = node.text()
+                    val at = normalize(text).indexOf(keyword)
+                    if (at < 0) continue
+                    val start = (at - 35).coerceIn(0, (text.length - 140).coerceAtLeast(0))
+                    val excerpt = text.drop(start).take(140)
+                    matches += EpubMatch(index, node.id(), (if (start > 0) "…" else "") + excerpt)
+                    if (matches.size >= 160) {
+                        limited = true
+                        break
+                    }
+                }
+                progress(index + 1)
+                if (limited) break
+            }
+        }
+        EpubSearchResult(matches, skipped, limited)
     }
 
     fun image(page: EpubPage, token: String): ReaderAsset? {

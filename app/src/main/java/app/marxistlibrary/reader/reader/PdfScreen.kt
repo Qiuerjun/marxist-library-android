@@ -236,6 +236,13 @@ internal fun PdfScreen(
                                 onProblem = {
                                     if (!basic && attempt == retry) problem = it
                                 },
+                                onUnsupported = {
+                                    if (!basic && attempt == retry && !leaving && problem == null) {
+                                        location = resumeAt()
+                                        basic = true
+                                        model.notice("增强阅读无法在当前 WebView 启动，已切换到基础阅读")
+                                    }
+                                },
                                 onLink = { openWebsite(context, it.toString()) }
                             ).also { web = it }
                         },

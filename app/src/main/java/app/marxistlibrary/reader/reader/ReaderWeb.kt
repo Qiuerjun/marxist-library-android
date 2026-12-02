@@ -4,11 +4,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -50,13 +53,17 @@ class ReaderWeb(
     private val onFootnote: (ReaderFootnote) -> Unit,
     private val onSelection: (ReaderSelection, Boolean) -> Unit,
     private val onReady: (ReaderWeb) -> Unit,
+    private val onRendererGone: (ReaderWeb) -> Unit,
     private val onFind: (Int, Int) -> Unit
 ) : WebView(context) {
     private var positionQueued = false
     private val readScroll = Runnable { reportPosition() }
     private val highlightId = View.generateViewId()
     private val noteId = View.generateViewId()
+    private val callbacks = Handler(Looper.getMainLooper())
     private var ready = false
+    private var rendererGone = false
+    private var closed = false
     private val template = document(title, html)
 
     init {
@@ -105,10 +112,18 @@ class ReaderWeb(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (!ready && url.substringBefore('#') == Index) {
+                if (!ready && !rendererGone && !closed && url.substringBefore('#') == Index) {
                     ready = true
                     onReady(this@ReaderWeb)
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                rendererGone = true
+                ready = false
+                removeCallbacks(readScroll)
+                if (!closed) onRendererGone(this@ReaderWeb)
+                return true
             }
         }
         setOnScrollChangeListener { _, _, _, _, _ ->
@@ -210,9 +225,11 @@ class ReaderWeb(
     fun retryImages() = script("reloadImages()")
 
     fun close() {
+        if (closed) return
+        closed = true
         ready = false
         removeCallbacks(readScroll)
-        stopLoading()
+        if (!rendererGone) stopLoading()
         destroy()
     }
 
@@ -252,8 +269,24 @@ class ReaderWeb(
             callback?.invoke("")
             return
         }
-        evaluateJavascript("window.archiveReader && window.archiveReader.$action") {
-            if (ready) callback?.invoke(it.orEmpty())
+        val expression = "window.archiveReader && window.archiveReader.$action"
+        if (callback == null) {
+            evaluateJavascript(expression, null)
+            return
+        }
+        // A suspended renderer must not hold up leaving the page or changing chapters.
+        var delivered = false
+        val fallback = Runnable {
+            delivered = true
+            callback("")
+        }
+        callbacks.postDelayed(fallback, 700)
+        evaluateJavascript(expression) {
+            if (!delivered) {
+                callbacks.removeCallbacks(fallback)
+                delivered = true
+                callback(if (ready) it.orEmpty() else "")
+            }
         }
     }
 

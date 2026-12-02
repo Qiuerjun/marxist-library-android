@@ -3,6 +3,7 @@ package app.marxistlibrary.reader.catalog
 import app.marxistlibrary.reader.DownloadItem
 
 import android.net.Network
+import android.util.Log
 import android.util.Xml
 import androidx.room.withTransaction
 import app.marxistlibrary.reader.CatalogEntry
@@ -22,11 +23,17 @@ import app.marxistlibrary.reader.sources.ConnectionIssue
 import app.marxistlibrary.reader.sources.MainSource
 import app.marxistlibrary.reader.sources.Mirrors
 import app.marxistlibrary.reader.sources.Source
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -42,6 +49,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 
 data class OpenPage(
     val ref: ArchiveRef,
@@ -64,13 +72,43 @@ class Archive(
     private val chinese: ChineseText,
     private val settings: Settings,
     private val mirrors: Mirrors,
-    private val http: ArchiveHttp
+    private val http: ArchiveHttp,
+    scope: CoroutineScope
 ) {
     private val dao = database.library()
     private val pages = Array(48) { Mutex() }
     private val imageSlots = Semaphore(3)
     private val cacheTrim = Mutex()
+    private val openPages = ConcurrentHashMap<String, Int>()
+    private val trimRequests = Channel<Unit>(Channel.CONFLATED)
     private val json = Json { ignoreUnknownKeys = true }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            for (request in trimRequests) {
+                delay(5_000)
+                trimRequests.tryReceive()
+                try {
+                    trimCache()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("ArchiveCache", "Could not trim the document cache", failure)
+                }
+            }
+        }
+    }
+
+    fun keepOpen(path: String): () -> Unit {
+        openPages.merge(path, 1, Int::plus)
+        return {
+            openPages.computeIfPresent(path) { _, count -> (count - 1).takeIf { it > 0 } }
+            trimRequests.trySend(Unit)
+        }
+    }
+
+    suspend fun originalAddress(ref: ArchiveRef, origin: String): String =
+        mirrors.all().find { it.id == origin }?.let(ref::address) ?: ref.original
 
     suspend fun installSeed() = withContext(Dispatchers.IO) {
         database.withTransaction {
@@ -131,13 +169,13 @@ class Archive(
             val cached = old?.let { fromLocal(ref, it) }
             if ((!force || cached?.downloaded == true) && cached != null) {
                 dao.touchPage(ref.path, System.currentTimeMillis())
-                if (forDownload) ensureIllustrations(cached, network)
+                if (forDownload && !cached.details.downloadsAllowed) throw ArchiveProblem(ConnectionIssue.REJECTED)
                 return@withLock cached
             }
             val page = try {
                 val format = PageFormat.fromPath(ref.path).takeIf { it == PageFormat.PDF || it == PageFormat.EPUB }
                 if (format == null) withTimeout(16_000) {
-                    fromSources(ref.path) {
+                    fromSources(ref.path, shortRequest = true) {
                         progress(ArchiveProgress(ArchiveStage.CONNECT))
                         fetchHtml(ref, it, old, network, progress)
                     }
@@ -152,7 +190,7 @@ class Archive(
                 if (force || forDownload) throw problem
                 return@withLock cached ?: seedPage(ref) ?: throw problem
             }
-            if (forDownload) ensureIllustrations(page, network)
+            if (forDownload && !page.details.downloadsAllowed) throw ArchiveProblem(ConnectionIssue.REJECTED)
             page
         }
     }
@@ -208,16 +246,37 @@ class Archive(
         }
     }
 
-    suspend fun paragraphs(page: OpenPage): List<Paragraph>? = withContext(Dispatchers.IO) {
+    suspend fun paragraphs(page: OpenPage): Sequence<Paragraph>? = withContext(Dispatchers.IO) {
         if (page.format != PageFormat.ARTICLE || page.file == null) return@withContext null
-        val nodes = Jsoup.parseBodyFragment(page.file.readText()).select("[data-reading-anchor]")
-        nodes.take(2500).mapNotNull { node ->
+        paragraphs(page.ref.path, page.digest, page.file)
+    }
+
+    private fun paragraphs(path: String, digest: String, file: File): Sequence<Paragraph> =
+        Jsoup.parseBodyFragment(file.readText()).select("[data-reading-anchor]").asSequence().mapNotNull { node ->
             val text = node.text().trim().take(8_000)
             val normalized = chinese.fold(text)
             if (normalized.length < 2) return@mapNotNull null
-            Paragraph(path = page.ref.path, digest = page.digest, anchor = node.id(), text = text,
+            Paragraph(path = path, digest = digest, anchor = node.id(), text = text,
                 normalized = normalized, terms = chinese.terms(normalized).joinToString(" "))
         }
+
+    // Older installs can have missing or truncated indexes for files they already downloaded.
+    internal suspend fun refreshOfflineIndex() = withContext(Dispatchers.IO) {
+        val revision = 1
+        if (settings.indexRevision() >= revision) return@withContext
+        for (saved in dao.offlinePages()) {
+            ensureActive()
+            if (saved.format != PageFormat.ARTICLE.name) continue
+            val file = files.body(saved.digest)
+            if (!file.isFile) continue
+            val paragraphs = paragraphs(saved.path, saved.digest, file)
+            database.withTransaction {
+                if (dao.isPinned(saved.path, saved.digest) && dao.page(saved.path)?.digest == saved.digest) {
+                    dao.replaceParagraphs(saved.path, paragraphs)
+                }
+            }
+        }
+        settings.indexRevision(revision)
     }
 
     suspend fun findCatalog(query: String): List<CatalogEntry> = withContext(Dispatchers.IO) {
@@ -247,7 +306,7 @@ class Archive(
 
     suspend fun refreshUpdates(): Int = withContext(Dispatchers.IO) {
         val entries = withTimeout(16_000) {
-            fromSources("/chinese/feed.xml") { source ->
+            fromSources("/chinese/feed.xml", shortRequest = true) { source ->
                 val reply = http.get(source, "/chinese/feed.xml", 900 * 1024)
                 parseRss(reply.bytes, source)
             }
@@ -257,7 +316,9 @@ class Archive(
         entries.size
     }
 
-    suspend fun cacheSize() = withContext(Dispatchers.IO) { files.ownedBytes() }
+    suspend fun storageUsage(): ArchiveStorage = withContext(Dispatchers.IO) {
+        files.usage(dao.offlinePages().flatMapTo(mutableSetOf(), ::resources))
+    }
 
     internal suspend fun downloadedFiles(items: List<DownloadItem>): Set<File> =
         withContext(Dispatchers.IO) {
@@ -268,7 +329,9 @@ class Archive(
     suspend fun trimCache(clear: Boolean = false, releasedPaths: Set<String> = emptySet()): Long = withContext(Dispatchers.IO) {
         cacheTrim.withLock {
             val startedAt = System.currentTimeMillis()
-            val (saved, protectedPaths) = database.withTransaction { dao.pages() to dao.cacheProtectedPaths().toSet() }
+            val (saved, protectedPaths) = database.withTransaction {
+                dao.pages() to (dao.cacheProtectedPaths().toSet() + openPages.keys)
+            }
             val filesByPath = saved.associate { it.path to resources(it) }
             val protectedFiles = protectedPaths.flatMapTo(mutableSetOf()) { filesByPath[it].orEmpty() }
             val removable = saved.filterNot { it.path in protectedPaths }
@@ -298,7 +361,8 @@ class Archive(
             database.withTransaction {
                 val current = dao.page(page.path) ?: return@withTransaction false
                 if (current.digest != page.digest || current.metadata != page.metadata ||
-                    !requested && current.accessedAt != page.accessedAt || dao.isCacheProtected(page.path)) {
+                    !requested && current.accessedAt != page.accessedAt || dao.isCacheProtected(page.path) ||
+                    page.path in openPages.keys) {
                     return@withTransaction false
                 }
                 dao.removePage(page.path, page.digest)
@@ -348,9 +412,7 @@ class Archive(
         ref: ArchiveRef, source: Source, old: SavedPage?, network: Network?, progress: (ArchiveProgress) -> Unit
     ): OpenPage {
         val previous = old?.takeIf { it.origin == source.id && files.exists(PageFormat.valueOf(it.format), it.digest) }
-        val reply = withTimeoutOrNull(6500) {
-            http.get(source, ref.path, 7 * 1024 * 1024, previous?.tag, previous?.modified, network)
-        } ?: throw ArchiveProblem(ConnectionIssue.TIMEOUT)
+        val reply = http.get(source, ref.path, 7 * 1024 * 1024, previous?.tag, previous?.modified, network)
         if (reply.unchanged) return previous?.let { fromLocal(ref, it) }
             ?: throw ArchiveProblem(ConnectionIssue.WRONG_CONTENT)
         progress(ArchiveProgress(ArchiveStage.PARSE))
@@ -383,6 +445,7 @@ class Archive(
             }
             if (parsed.details.chapters.isNotEmpty()) saveLinks(ref, parsed, entry)
         }
+        trimRequests.trySend(Unit)
         return OpenPage(ref, parsed.title, parsed.format, parsed.details, source.id, digest, file)
     }
 
@@ -431,15 +494,25 @@ class Archive(
         val row = SavedPage(ref.path, title, format.name, attachment.digest, json.encodeToString(details), source.id,
             attachment.tag, attachment.modified, now, now, attachment.file.length())
         dao.putPage(row)
+        trimRequests.trySend(Unit)
         return OpenPage(ref, title, format, details, source.id, attachment.digest, attachment.file)
     }
 
-    private suspend fun ensureIllustrations(page: OpenPage, network: Network?) {
-        if (!page.details.downloadsAllowed) throw ArchiveProblem(ConnectionIssue.REJECTED)
+    internal fun missingIllustrations(page: OpenPage) = page.details.illustrations.filter {
+        it.key != page.details.cover?.key && !files.image(it.key, it.extension).isFile
+    }
+
+    internal suspend fun saveIllustrations(page: OpenPage, network: Network?) {
         val source = mirrors.all().find { it.id == page.source } ?: MainSource
         coroutineScope {
-            page.details.illustrations.filterNot { it.key == page.details.cover?.key }.map { illustration ->
-                async { fetchImage(source, illustration, network) }
+            missingIllustrations(page).map { illustration ->
+                async {
+                    try {
+                        fetchImage(source, illustration, network)
+                    } catch (problem: ArchiveProblem) {
+                        if (problem.issue == ConnectionIssue.NO_SPACE) throw problem
+                    }
+                }
             }.awaitAll()
         }
         coverFile(page, network)
@@ -449,13 +522,18 @@ class Archive(
         if (files.image(illustration.key, illustration.extension).isFile) return@withPermit
         val reply = http.get(source, illustration.path, 15 * 1024 * 1024, network = network)
         files.putImage(illustration, reply.bytes)
+        trimRequests.trySend(Unit)
     }
 
-    private suspend fun <T> fromSources(path: String, load: suspend (Source) -> T): T {
+    private suspend fun <T : Any> fromSources(path: String, shortRequest: Boolean = false, load: suspend (Source) -> T): T {
+        val candidates = mirrors.candidates(path).let { if (shortRequest) it.take(4) else it }
+        val timeout = if (candidates.size == 1) 10_000L else 15_000L / candidates.size
         var last = ArchiveProblem(ConnectionIssue.MISSING)
-        for (source in mirrors.candidates(path)) {
+        for (source in candidates) {
             try {
-                return load(source)
+                return if (shortRequest) withTimeoutOrNull(timeout) { load(source) }
+                    ?: throw ArchiveProblem(ConnectionIssue.TIMEOUT)
+                else load(source)
             } catch (problem: ArchiveProblem) {
                 last = problem
                 mirrors.record(source, path, problem)

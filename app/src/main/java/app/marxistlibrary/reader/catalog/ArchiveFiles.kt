@@ -23,6 +23,8 @@ import java.util.zip.ZipFile
 
 data class Attachment(val digest: String, val file: File, val tag: String?, val modified: String?)
 
+data class ArchiveStorage(val cache: Long, val offline: Long, val partial: Long)
+
 // A shared file frees space only when its last cache entry is removed.
 internal class CacheBudget(pages: Collection<Set<File>>, protected: Set<File>) {
     private val references = pages.asSequence().flatten().filterNot(protected::contains)
@@ -86,7 +88,14 @@ class ArchiveFiles(context: Context) {
         details.cover?.let { add(image(it.key, it.extension)) }
     }
 
-    fun ownedBytes(): Long = root.walkTopDown().filter(File::isFile).sumOf(File::length)
+    internal fun usage(offline: Set<File>): ArchiveStorage {
+        val saved = offline.sumOf(File::length)
+        val partial = staging.listFiles().orEmpty().filter(File::isFile).sumOf(File::length)
+        val cache = listOf(bodies, images, attachments).sumOf { directory ->
+            directory.listFiles().orEmpty().filter { it.isFile && it !in offline }.sumOf(File::length)
+        }
+        return ArchiveStorage(cache, saved, partial)
+    }
 
     internal fun checkSpace(incoming: Long = 0L) {
         if (!fitsStorage(storage.usableSpace, incoming)) throw ArchiveProblem(ConnectionIssue.NO_SPACE)

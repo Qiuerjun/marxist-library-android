@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,7 +72,7 @@ fun DocumentScreen(
     openDirectory: (DocumentRoute) -> Unit,
     settings: () -> Unit,
     download: (Int) -> Unit,
-    openOriginal: (ArchiveRef) -> Unit
+    openOriginal: (String) -> Unit
 ) {
     val context = LocalContext.current
     var reload by remember { mutableStateOf(0) }
@@ -87,6 +90,10 @@ fun DocumentScreen(
     var notificationAsked by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    DisposableEffect(model, route.path) {
+        val release = model.archive.keepOpen(route.path)
+        onDispose(release)
+    }
     LaunchedEffect(route, reload) {
         problem = null
         try {
@@ -143,7 +150,11 @@ fun DocumentScreen(
     }
 
     val current = page
-    val openOriginalPage = { openOriginal(current?.ref ?: route.ref) }
+    val openOriginalPage: () -> Unit = {
+        model.action {
+            openOriginal(model.archive.originalAddress(current?.ref ?: route.ref, current?.source.orEmpty()))
+        }
+    }
     if (current == null) {
         Column(Modifier.fillMaxSize()) {
             Toolbar(title, back)
@@ -208,6 +219,7 @@ fun DocumentScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectoryPage(
     model: LibraryModel, page: OpenPage, title: String, author: String, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
@@ -234,13 +246,12 @@ private fun DirectoryPage(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (page.chapters.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
                 TextButton(onClick = toggleFavorite) { Text(if (favorite) "取消收藏" else "收藏") }
                 if (page.file != null) TextButton(onClick = readPage) { Text("阅读本页") }
             }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 TextButton(onClick = { download(emptyList()) }, enabled = page.details.downloadsAllowed) { Text("下载全部") }
                 TextButton(onClick = { selectionMode = !selectionMode }, enabled = page.chapters.isNotEmpty()) {
                     Text(if (selectionMode) "结束选择" else "选择章节")

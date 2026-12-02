@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -253,7 +255,7 @@ fun MessagePanel(message: String, detail: String = "", action: String? = null, o
                  alternate: String? = null, onAlternate: () -> Unit = {}) {
     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        Text(message, style = MaterialTheme.typography.titleMedium)
+        Text(message, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (action != null) Button(onClick = onAction) { Text(action) }
         if (alternate != null) TextButton(onClick = onAlternate) { Text(alternate) }
@@ -267,7 +269,8 @@ fun LoadingPanel(label: String = "正在载入", detail: String = "", progress: 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (progress == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (progress != null) Text("${(progress * 100).toInt()}%")
         }
         if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())

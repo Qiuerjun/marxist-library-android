@@ -76,6 +76,7 @@ class Settings(context: Context) {
     private val pdfMode = stringPreferencesKey("pdf_reading_mode")
     private val pdfAnimation = stringPreferencesKey("pdf_page_animation")
     private val pdfTapEdges = booleanPreferencesKey("pdf_tap_edges")
+    private val offlineIndexRevision = intPreferencesKey("offline_index_revision")
 
     val values = store.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
@@ -105,6 +106,8 @@ class Settings(context: Context) {
     }
 
     suspend fun current() = values.first()
+    internal suspend fun indexRevision() = store.data.first()[offlineIndexRevision] ?: 0
+    internal suspend fun indexRevision(value: Int) = save(offlineIndexRevision, value)
 
     suspend fun appearance(value: Appearance) = save(appearance, value.name)
     suspend fun coverStyle(value: CoverStyle) = save(coverStyle, value.name)

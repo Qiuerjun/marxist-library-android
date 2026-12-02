@@ -18,8 +18,9 @@ android {
         applicationId = "app.marxistlibrary.reader"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "1.1.10"
+        versionCode = 15
+        versionName = "1.1.11"
+        testInstrumentationRunner = "app.marxistlibrary.reader.validation.DeviceRegression"
     }
 
     compileOptions {
@@ -43,6 +44,7 @@ android {
     }
 
     testOptions.unitTests.isReturnDefaultValues = true
+    sourceSets.getByName("androidTest").assets.srcDir("schemas")
 }
 
 // Every APK includes the same license text as the repository.

@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
                         entry<DocumentRoute> { route ->
                             DocumentScreen(model, route, ::back, ::open, ::replace, ::openDirectory, { open(SettingsRoute) },
                                 download = { open(DownloadRoute(it)) },
-                                openOriginal = { open(OriginalPageRoute(it.original)) })
+                                openOriginal = { open(OriginalPageRoute(it)) })
                         }
                     }
                 )
