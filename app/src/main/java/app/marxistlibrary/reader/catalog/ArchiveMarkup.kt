@@ -44,7 +44,7 @@ private fun isIndexPath(path: String): Boolean {
 }
 
 @Serializable
-data class Chapter(val ref: ArchiveRef, val title: String)
+data class Chapter(val ref: ArchiveRef, val title: String, val level: Int = 1, val navigable: Boolean = true)
 
 private val PrintedPageRange = Regex("(?:…{2,}|[.．·]{4,})\\s*[0-9０-９]+(?:\\s*[-—–―−－]\\s*[0-9０-９]+)?\\s*$")
 
@@ -64,7 +64,7 @@ data class Illustration(val path: String, val key: String, val extension: String
 data class Heading(val id: String, val title: String, val level: Int)
 
 private val FootnoteAnchor = Regex("(?i)^_?ftn(?:ref)?[0-9]+$")
-private val FootnoteLabel = Regex("[\\[［〔【(（]\\s*(?:注\\s*)?[0-9０-９]+\\s*[\\]］〕】)）]")
+private val FootnoteLabel = Regex("[\\[［〔【〖(（]\\s*(?:注\\s*)?[0-9０-９]+\\s*[\\]］〕】〗)）]")
 private val FootnoteSuffix = Regex("\\s*${FootnoteLabel.pattern}$")
 
 private fun Heading.cleaned(): Heading? {
@@ -94,7 +94,7 @@ data class ParsedPage(
 
 // Old MIA pages mix navigation, directories and text. Preserve each block's original position.
 object ArchiveMarkup {
-    private const val MarkupVersion = 1
+    private const val MarkupVersion = 2
     private const val HeadingTags = "h1,h2,h3,h4,h5,h6"
     private val cleaner = Cleaner(
         Safelist.none()
@@ -150,7 +150,8 @@ object ArchiveMarkup {
             val linked = source.reference(target) ?: MainSource.reference(target) ?: return@mapNotNull null
             val label = link.text().chapterTitle().take(180)
             if (label.length < 2 || label.isNavigationLabel() || linked.path == ref.path || linked.path == resolved.path ||
-                !supportedPath(linked.path) || isBreadcrumb(ref.path, linked.path)) return@mapNotNull null
+                (!supportedPath(linked.path) && externalFormat(linked.path) == null) ||
+                isBreadcrumb(ref.path, linked.path)) return@mapNotNull null
             Chapter(linked, label)
         }.distinctBy { it.ref.key }.take(1_500).toList()
 
@@ -218,7 +219,13 @@ object ArchiveMarkup {
     fun upgradeDetails(details: PageDetails, html: () -> String): PageDetails {
         if (details.markupVersion >= MarkupVersion) return details
         val body = Jsoup.parseBodyFragment(html()).body()
-        return details.copy(headings = contents(body), cover = ArchiveCover.find(body, details.illustrations),
+        val external = body.select("a[href]").mapNotNull { link ->
+            val ref = ArchiveRef.fromUrl(link.attr("href"), listOf(MainSource)) ?: return@mapNotNull null
+            val title = link.text().chapterTitle().take(180)
+            if (title.length < 2 || externalFormat(ref.path) == null) null else Chapter(ref, title)
+        }.take(1_500)
+        return details.copy(chapters = (details.chapters + external).distinctBy { it.ref.key }.take(1_500),
+            headings = contents(body), cover = details.cover ?: ArchiveCover.find(body, details.illustrations),
             markupVersion = MarkupVersion)
     }
 
@@ -269,14 +276,23 @@ object ArchiveMarkup {
         val safe = cleaner.clean(document)
         safe.select("a[name]:not([id])").forEach { it.attr("id", it.attr("name")) }
         indexBlocks(safe.body())
+        LegacyParagraphs.wrap(safe.body())
+        safe.outputSettings().prettyPrint(false)
         return safe
     }
+
+    internal fun readingBody(html: String): Element = Jsoup.parseBodyFragment(html)
+        .also { it.outputSettings().prettyPrint(false) }
+        .body().also(LegacyParagraphs::wrap)
 
     fun supportedPath(path: String): Boolean = path.substringBefore('?').let {
         it.endsWith('/') || it.substringAfterLast('/').let { filename ->
             '.' !in filename || filename.substringAfterLast('.').lowercase() in DocumentTypes
         }
     }
+
+    fun externalFormat(path: String): String? = path.substringBefore('?').substringAfterLast('.', "").lowercase()
+        .takeIf { it in ExternalTypes }?.uppercase()
 
     private fun decode(reply: WebReply): Document {
         val hint = reply.charset?.takeIf { runCatching { Charset.isSupported(it) }.getOrDefault(false) }
@@ -350,6 +366,7 @@ object ArchiveMarkup {
 
     private val TroubleTitle = Regex("access denied|forbidden|not found|bad gateway|just a moment|登录|验证访问", RegexOption.IGNORE_CASE)
     private val DocumentTypes = setOf("htm", "html", "shtml", "pdf", "epub")
+    private val ExternalTypes = setOf("djvu", "djv", "doc", "docx", "rtf", "mobi", "azw3", "txt")
     private val ImageTypes = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif")
     private val BreadcrumbTags = setOf("a", "b", "br", "i", "small", "span", "strong")
 }

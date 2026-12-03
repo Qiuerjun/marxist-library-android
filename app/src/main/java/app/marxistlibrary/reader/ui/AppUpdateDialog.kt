@@ -102,6 +102,7 @@ internal fun AppUpdateDialog(updates: AppUpdates, onDismiss: () -> Unit) {
                         Text(stringResource(R.string.app_update_ready, current.release.version.toString()))
                         current.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Button(onClick = { updates.install(context) }) { Text(stringResource(R.string.app_update_install)) }
+                        TextButton(onClick = updates::check) { Text(stringResource(R.string.app_update_retry)) }
                     }
                 }
                 if (linkFailed) Text(stringResource(R.string.app_update_link_failed), color = MaterialTheme.colorScheme.error)

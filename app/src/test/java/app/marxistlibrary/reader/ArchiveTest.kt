@@ -3,6 +3,8 @@ package app.marxistlibrary.reader
 import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.catalog.directoryAncestors
+import app.marxistlibrary.reader.catalog.mirrorReadTimeout
+import app.marxistlibrary.reader.catalog.rankCatalog
 import app.marxistlibrary.reader.search.ChineseText
 import app.marxistlibrary.reader.sources.ArchiveHttp
 import app.marxistlibrary.reader.sources.ArchiveProblem
@@ -29,6 +31,48 @@ import org.junit.Test
 import java.nio.charset.Charset
 
 class ArchiveTest {
+    @Test
+    fun legacyLooseLinesHaveStableSearchAnchorsAndKeepShortLineBreaks() {
+        val text = "这是足够长的中文段落，模拟没有段落标记的早期文库网页。"
+        val raw = "<div>$text<br><br>$text<br>短诗一行<br>短诗二行</div>"
+        val reader = ArchiveMarkup.readingBody(raw)
+        val blocks = reader.select("[data-reading-anchor]")
+        assertEquals(listOf(text, text, "短诗一行", "短诗二行"), blocks.map { it.text() })
+        assertEquals(blocks[0].id() + "-2", blocks[1].id())
+        assertEquals(blocks.map { it.id() }, ArchiveMarkup.readingBody(raw).select("[data-reading-anchor]").map { it.id() })
+        assertEquals("span", blocks[2].tagName())
+        assertEquals("br", blocks[2].nextElementSibling()?.tagName())
+    }
+
+    @Test
+    fun traditionalExactTitleRanksAheadOfHundredsOfPartialMatches() {
+        val entries = (1..200).map { index -> CatalogEntry("$index", "/chinese/research.htm", "", "资本论研究 $index") }
+        val exact = CatalogEntry("exact", "/chinese/book.htm", "", "資本論")
+        val chinese = ChineseText(mapOf('資'.code to "资", '論'.code to "论"))
+        assertEquals(exact, rankCatalog(entries + exact, "资本论", chinese::fold).first())
+    }
+
+    @Test
+    fun sourceDirectoryKeepsDjvuLinksForExternalOpening() {
+        val ref = ArchiveRef("/chinese/pdf/index-test.htm")
+        val html = "<title>全集资料目录</title><h1>全集资料目录</h1><p>各卷原件的下载与阅读入口。</p>" +
+            "<a href='vol1.pdf'>第一卷</a><a href='notes.djvu'>笔记卷</a>"
+        val reply = WebReply(requireNotNull(MainSource.base.resolve(ref.path)),
+            html.toByteArray(), "text/html", "UTF-8", null, null, false)
+        val parsed = ArchiveMarkup.parse(ref, MainSource, reply, true)
+        assertEquals(listOf("第一卷", "笔记卷"), parsed.details.chapters.map { it.title })
+        assertEquals("DJVU", ArchiveMarkup.externalFormat(parsed.details.chapters.last().ref.path))
+        assertFalse(ArchiveMarkup.supportedPath(parsed.details.chapters.last().ref.path))
+    }
+
+    @Test
+    fun automaticMirrorsReserveTimeForLaterSourcesWithoutRushingTheFirst() {
+        assertEquals(8_100L, mirrorReadTimeout(15_000, 3))
+        assertEquals(2_300L, mirrorReadTimeout(6_900, 2))
+        assertEquals(5_500L, mirrorReadTimeout(10_100, 2))
+        assertEquals(10_000L, mirrorReadTimeout(14_000, 0))
+    }
+
     @Test
     fun prefixedMirrorAndOriginalHaveTheSameReaderAddress() {
         val source = requireNotNull(Source.custom("镜像", "https://books.example.org/mia/chinese/"))

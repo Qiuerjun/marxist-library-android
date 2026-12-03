@@ -39,6 +39,8 @@ data class ReaderSelection(val anchor: TextAnchor, val text: String)
 data class ReaderFootnote(val index: Int, val label: String, val text: String, val shortened: Boolean)
 data class ReaderLocation(val anchor: TextAnchor, val progress: Int, val atFootnote: Boolean, val section: String)
 data class SpokenText(val text: String, val anchor: String)
+data class SpeechCursor(val block: Int, val offset: Int)
+data class SpeechBatch(val chunks: List<SpokenText>, val next: SpeechCursor?)
 data class ReaderAsset(val mime: String, val input: InputStream)
 
 // Only this fixed local origin serves WebView content. Archive scripts are filtered before rendering.
@@ -181,16 +183,22 @@ class ReaderWeb(
         script("marks($data)")
     }
 
-    fun spoken(deliver: (List<SpokenText>) -> Unit) {
-        script("speech()") { raw ->
-            val chunks = runCatching {
-                val values = JSONArray(raw)
-                (0 until values.length()).map { index ->
+    fun spoken(cursor: SpeechCursor?, deliver: (SpeechBatch?) -> Unit) {
+        val start = cursor?.let { JSONObject().put("block", it.block).put("offset", it.offset) }
+        script("speech($start)") { raw ->
+            val batch = runCatching {
+                val response = JSONObject(raw)
+                val values = response.getJSONArray("chunks")
+                val chunks = (0 until values.length()).map { index ->
                     val value = values.getJSONObject(index)
                     SpokenText(value.optString("text"), value.optString("anchor"))
                 }
-            }.getOrDefault(emptyList())
-            deliver(chunks)
+                val next = response.optJSONObject("next")?.let {
+                    SpeechCursor(it.getInt("block"), it.getInt("offset"))
+                }?.takeIf { it != cursor }
+                SpeechBatch(chunks, next)
+            }.getOrNull()
+            deliver(batch)
         }
     }
 

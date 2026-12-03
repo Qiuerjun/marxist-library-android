@@ -1,11 +1,14 @@
 package app.marxistlibrary.reader
 
 import app.marxistlibrary.reader.update.GitHubReleases
+import app.marxistlibrary.reader.update.AppUpdateStatus
+import app.marxistlibrary.reader.update.GitHubRelease
 import app.marxistlibrary.reader.update.MaxUpdateApkBytes
 import app.marxistlibrary.reader.update.ProjectReleases
 import app.marxistlibrary.reader.update.ReleaseApk
 import app.marxistlibrary.reader.update.ReleaseVersion
 import app.marxistlibrary.reader.update.UpdateProblem
+import app.marxistlibrary.reader.update.checkedUpdate
 import app.marxistlibrary.reader.update.parseRelease
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,6 +29,18 @@ import org.junit.rules.TemporaryFolder
 class GitHubReleasesTest {
     @get:Rule
     val temp = TemporaryFolder()
+
+    @Test
+    fun newerReleaseSupersedesPendingApkAndPendingRemainsUsableOffline() {
+        val installed = ReleaseVersion(1, 1, 9)
+        val previous = GitHubRelease(ReleaseVersion(1, 1, 10), ProjectReleases, "", null)
+        val pending = AppUpdateStatus.Ready(previous, temp.newFile("update.apk"))
+        val latest = GitHubRelease(ReleaseVersion(1, 1, 11), ProjectReleases, "新版本", null)
+        assertEquals(AppUpdateStatus.Available(latest), checkedUpdate(installed, latest, pending))
+        assertEquals(pending, checkedUpdate(installed, null, pending))
+        val described = previous.copy(notes = "已有安装包的说明")
+        assertEquals(pending.copy(release = described), checkedUpdate(installed, described, pending))
+    }
 
     @Test
     fun comparesStableReleaseVersionsNumerically() {

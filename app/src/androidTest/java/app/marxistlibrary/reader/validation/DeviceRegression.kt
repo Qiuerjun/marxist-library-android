@@ -14,8 +14,13 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.View
+import android.view.ViewGroup
 import androidx.room.Room
 import androidx.webkit.WebViewCompat
+import androidx.work.WorkManager
+import app.marxistlibrary.reader.CatalogEntry
+import app.marxistlibrary.reader.DirectoryLink
 import app.marxistlibrary.reader.DownloadItem
 import app.marxistlibrary.reader.DownloadTask
 import app.marxistlibrary.reader.LibraryApp
@@ -23,13 +28,33 @@ import app.marxistlibrary.reader.LibraryDatabase
 import app.marxistlibrary.reader.MainActivity
 import app.marxistlibrary.reader.Paragraph
 import app.marxistlibrary.reader.SavedPage
+import app.marxistlibrary.reader.catalog.Archive
+import app.marxistlibrary.reader.catalog.SeedCatalog
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.reader.EpubBook
 import app.marxistlibrary.reader.reader.IsolatedPdfBook
+import app.marxistlibrary.reader.reader.ReaderWeb
 import app.marxistlibrary.reader.search.ChineseText
 import app.marxistlibrary.reader.sources.ArchiveRef
+import app.marxistlibrary.reader.sources.ArchiveHttp
+import app.marxistlibrary.reader.sources.MainSource
+import app.marxistlibrary.reader.sources.Mirrors
+import app.marxistlibrary.reader.sources.OfficialSources
 import app.marxistlibrary.reader.sources.digest
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -49,7 +74,14 @@ class DeviceRegression : Instrumentation() {
             "Room 1 to 3" to { migrate(1) },
             "Room 2 to 3" to { migrate(2) },
             "Shared download search index" to { sharedDownload() },
+            "Scoped and paged catalog search" to { scopedSearch() },
+            "Wi-Fi constraint change keeps saved files" to ::wifiChange,
+            "Selected mirror preserves offline revision" to ::mirrorPreview,
             "EPUB search and chapter anchor" to ::epubSearch,
+            "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
+            "WebView notes, highlights, search anchors and speech batches" to ::readerScript,
+            "Anchored HTML keeps its position after recreation" to { recreateReader(epub = false) },
+            "Anchored EPUB keeps its chapter and position after recreation" to { recreateReader(epub = true) },
             "Isolated PDF text and image pages" to ::isolatedPdf
         )
         val webView = WebViewCompat.getCurrentWebViewPackage(targetContext)?.versionName
@@ -162,6 +194,279 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
+    private fun scopedSearch() {
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        try {
+            val dao = database.library()
+            val collection = "/chinese/fixtures/collection/index.htm"
+            val volume = "/chinese/fixtures/collection/volume/index.htm"
+            val other = "/chinese/fixtures/other.htm"
+            dao.putDirectoryLinks(listOf(DirectoryLink(volume, collection, "文集"),
+                DirectoryLink(SamplePath, volume, "第一卷"), DirectoryLink(collection, volume, "回环目录")))
+            dao.putCatalog(listOf(
+                CatalogEntry(SamplePath, SamplePath, "", "试读正文", "作者甲", searchable = "试读正文"),
+                CatalogEntry(other, other, "", "另一个正文", "作者乙", searchable = "另一个正文")
+            ))
+            repeat(205) { number ->
+                val path = "/chinese/fixtures/$number.htm"
+                dao.putCatalog(listOf(CatalogEntry(path, path, "", "试读 $number", searchable = "试读 $number")))
+            }
+            check(dao.findCatalog("试读").size == 206)
+            check(dao.findCatalog("正文", "作者甲", collection).single().path == SamplePath)
+            for (path in listOf(SamplePath, other)) dao.replaceParagraphs(path, sequence {
+                for (number in 0..160) yield(Paragraph(path = path, digest = digest(path), anchor = "p$number",
+                    text = "匹配正文", normalized = "匹配正文", terms = "匹配 配正 正文"))
+            })
+            val last = dao.findParagraphs("\"匹配\"", "匹配", "作者甲", collection, 60, 160).single()
+            check(last.path == SamplePath && last.anchor == "p160")
+        } finally {
+            database.close()
+        }
+    }
+
+    private suspend fun wifiChange() {
+        val app = targetContext.applicationContext as LibraryApp
+        val dao = app.database.library()
+        val old = app.settings.current().wifiOnly
+        val retryAt = System.currentTimeMillis() + 60_000
+        val id = dao.createTask(DownloadTask(key = UUID.randomUUID().toString(), root = SamplePath,
+            title = "网络约束样本", retryAt = retryAt, updatedAt = System.currentTimeMillis())).toInt()
+        val saved = DownloadItem(id, SamplePath, "已下载章节", digest = digest(SamplePath))
+        try {
+            dao.putDownloadItems(listOf(saved))
+            app.downloads.setWifiOnly(!old)
+            val first = requireNotNull(dao.task(id))
+            app.downloads.setWifiOnly(old)
+            val second = requireNotNull(dao.task(id))
+            check(second.generation == first.generation + 1 && second.retryAt == retryAt)
+            check(dao.items(id).single() == saved)
+            val workers = WorkManager.getInstance(targetContext)
+            val work = withTimeout(10_000) {
+                workers.getWorkInfosForUniqueWorkFlow("archive-download-$id-${second.generation}").first { it.isNotEmpty() }
+            }
+            check(work.any { (if (old) "archive-wifi" else "archive-connected") in it.tags })
+        } finally {
+            app.downloads.remove(id)
+            app.downloads.setWifiOnly(old)
+        }
+    }
+
+    private suspend fun mirrorPreview() {
+        val app = targetContext.applicationContext as LibraryApp
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val http = ArchiveHttp(OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("<title>镜像上的试读文献</title><p>镜像当前提供的独立正文版本，供验证切换后仍保留离线阅读的副本。</p>"
+                    .toResponseBody("text/html; charset=UTF-8".toMediaType())).build()
+        }.build())
+        val dao = database.library()
+        val source = OfficialSources.first { it.id != MainSource.id }
+        val mirrors = Mirrors(targetContext, dao, app.settings, http)
+        val archive = Archive(database, SeedCatalog(targetContext, app.chinese), app.archive.files, app.chinese,
+            app.settings, mirrors, http, scope)
+        val ref = ArchiveRef("/chinese/fixtures/${UUID.randomUUID()}.htm")
+        val offline = archive.files.putBody("<p>离线保存的正文 ${ref.path}</p>")
+        val now = System.currentTimeMillis()
+        val release = archive.keepOpen(ref.path)
+        try {
+            val task = dao.createTask(DownloadTask(key = ref.path, root = ref.path, title = "离线文献", updatedAt = now)).toInt()
+            dao.putDownloadItems(listOf(DownloadItem(task, ref.path, "离线文献", digest = offline)))
+            dao.putPage(SavedPage(ref.path, "离线文献", "ARTICLE", offline, "{}", MainSource.id, null, null, now, now, 1))
+            val online = archive.open(ref, selectedSource = source.id)
+            check(online.onlinePreview && online.digest != offline && online.source == source.id)
+            try {
+                check(archive.open(ref).let { it.downloaded && it.digest == offline })
+                check(dao.items(task).single().digest == offline)
+            } finally {
+                online.file?.delete()
+            }
+        } finally {
+            release()
+            scope.cancel()
+            archive.files.body(offline).delete()
+            database.close()
+        }
+    }
+
+    private fun epubContents() {
+        for (old in listOf(false, true)) {
+            val file = File.createTempFile("contents-", ".epub", targetContext.cacheDir)
+            try {
+                ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.text("META-INF/container.xml", "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>")
+                    val toc = if (old) """href="toc.ncx" media-type="application/x-dtbncx+xml""""
+                        else """href="nav.xhtml" media-type="application/xhtml+xml" properties="nav""""
+                    zip.text("book.opf", """<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="contents" $toc/></manifest><spine toc="contents"><itemref idref="a"/></spine></package>""")
+                    zip.text("a.xhtml", "<html><body><h2 id='first'>第一节</h2><p>正文</p><h2 id='second'>第二节</h2></body></html>")
+                    if (old) zip.text("toc.ncx", """<ncx><navMap><navPoint><navLabel><text>第一节</text></navLabel>
+                        <content src="a.xhtml#first"/><navPoint><navLabel><text>第二节</text></navLabel>
+                        <content src="a.xhtml#second"/></navPoint></navPoint></navMap></ncx>""")
+                    else zip.text("nav.xhtml", """<html><body><nav epub:type="toc"><ol><li><a href="a.xhtml#first">第一节</a>
+                        <ol><li><a href="a.xhtml#second">第二节</a></li></ol></li></ol></nav></body></html>""")
+                }
+                val book = EpubBook.open(file)
+                check(book.contents.map { it.chapter } == listOf(0, 0))
+                check(book.contents.map { it.level } == listOf(1, 2))
+                check(book.contents.map { it.anchor } == listOf("first", "second"))
+                check(book.page(0).headings.map { it.id } == listOf("first", "second"))
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private suspend fun readerScript() {
+        val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val ready = CompletableDeferred<ReaderWeb>()
+        val html = buildString {
+            append("""<p id="one" data-reading-anchor>起始段落末尾</p><p id="two" data-reading-anchor>第二段的开头。正文注号〖1〗。</p>
+                <p id="inline" data-reading-anchor>正文中的行间注号①。</p><p>① 单独的行间说明。——编者注</p>
+                <p id="line" data-reading-anchor>第一行<br>第二行</p>
+                <p id="long" data-reading-anchor>""")
+            append("这是用于语音续读的连续内容。".repeat(8_000))
+            append("</p>")
+            for (number in 1..320) append("""<p id="speech$number" data-reading-anchor>可朗读的第 $number 段正文。</p>""")
+            append("<h2>注释</h2><p>〖1〗 这是解释正文的第一条原注。</p><p>〖2〗 这条没有引用。</p>")
+        }
+        try {
+            runOnMainSync {
+                activity.addContentView(ReaderWeb(activity, "阅读样本", html, { null },
+                    onLink = {}, onPosition = {}, onFootnote = {}, onSelection = { _, _ -> },
+                    onReady = { ready.complete(it) }, onRendererGone = {}, onFind = { _, _ -> }),
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            val view = withTimeout(15_000) { ready.await() }
+            check(javascript(view, """window.archiveReader.go({anchor:"line",quote:"第一行 第二行"})""") == "true")
+            check(javascript(view, """
+                (function () {
+                    var reader = window.archiveReader;
+                    reader.marks([{anchor:'one', offset:4, selection:'末尾\n\n第二段'}]);
+                    return document.querySelector('#one mark').textContent === '末尾' &&
+                        document.querySelector('#two mark').textContent === '第二段';
+                }())
+            """.trimIndent()) == "true")
+            check(javascript(view, """
+                (function () {
+                    function preview(selector) {
+                        var link = document.querySelector(selector);
+                        return link && window.archiveReader.previewFootnote(Number(link.getAttribute('href').split('/').pop()));
+                    }
+                    var note = preview('#two a[data-reader-footnote]');
+                    var inline = preview('#inline a[data-reader-footnote]');
+                    return !!(note && note.text.indexOf('第一条原注') >= 0 && note.text.indexOf('这条没有引用') < 0 &&
+                        inline && inline.text.indexOf('行间说明') >= 0 && inline.text.indexOf('第一行') < 0);
+                }())
+            """.trimIndent()) == "true")
+            check(javascript(view, """
+                (function () {
+                    var cursor = {block:0, offset:0};
+                    var last = false, long = 0;
+                    for (var i = 0; cursor && i < 30; i++) {
+                        var page = window.archiveReader.speech(cursor);
+                        if (page.chunks.length > 60) return false;
+                        page.chunks.forEach(function (piece) {
+                            if (piece.anchor === 'long') long += piece.text.length;
+                            if (piece.anchor === 'speech320') last = true;
+                        });
+                        cursor = page.next;
+                    }
+                    return last && long === document.getElementById('long').textContent.length && cursor === null;
+                }())
+            """.trimIndent()) == "true")
+        } finally {
+            runOnMainSync {
+                readerView(activity.window.decorView)?.let { reader ->
+                    (reader.parent as? ViewGroup)?.removeView(reader)
+                    reader.close()
+                }
+                activity.finish()
+            }
+            waitForIdleSync()
+        }
+    }
+
+    private suspend fun recreateReader(epub: Boolean) {
+        val app = targetContext.applicationContext as LibraryApp
+        val dao = app.database.library()
+        val extension = if (epub) "epub" else "htm"
+        val branch = if (epub) "epub:1:" else ""
+        val ref = ArchiveRef("/chinese/fixtures/${UUID.randomUUID()}.$extension", branch + "entry")
+        val html = "<h2 id='entry' data-reading-anchor>原始目录入口</h2>" +
+            (1..65).joinToString("") { "<p id='p$it' data-reading-anchor>测试阅读进度保留，正文第 $it 段。</p>" }
+        val format = if (epub) PageFormat.EPUB else PageFormat.ARTICLE
+        val digest = if (epub) digest(ref.path) else app.archive.files.putBody(html)
+        val file = app.archive.files.document(format, digest)
+        val now = System.currentTimeMillis()
+        var activity: Activity? = null
+        try {
+            if (epub) {
+                file.parentFile?.mkdirs()
+                ZipOutputStream(file.outputStream()).use { zip ->
+                    zip.text("META-INF/container.xml", "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>")
+                    zip.text("book.opf", """<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+                        <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest>
+                        <spine><itemref idref="a"/><itemref idref="b"/></spine></package>""")
+                    zip.text("a.xhtml", "<p>第一章的开头。</p>")
+                    zip.text("b.xhtml", html)
+                }
+            }
+            dao.putPage(SavedPage(ref.path, "旋转续读样本", format.name, digest, "{}", "", null, null, now, now, file.length()))
+            activity = startActivitySync(Intent(Intent.ACTION_SEND).setClass(targetContext, MainActivity::class.java)
+                .setType("text/plain").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(Intent.EXTRA_TEXT, ref.original))
+            val first = awaitReader(activity)
+            check(javascript(first, "window.archiveReader.go({anchor:'p35'})") == "true")
+            withTimeout(8_000) {
+                while (app.library.mostRecent(ref.path)?.anchor != branch + "p35") delay(80)
+            }
+            val monitor = addMonitor(MainActivity::class.java.name, null, false)
+            try {
+                runOnMainSync { activity?.recreate() }
+                val restored = waitForMonitorWithTimeout(monitor, 12_000) ?: error("Activity recreation was not observed")
+                activity = restored
+                val reader = awaitReader(restored)
+                delay(600)
+                check(javascript(reader, "window.archiveReader.position().anchor") == "\"p35\"") {
+                    "Recreated reader returned to the initial link instead of the latest paragraph"
+                }
+            } finally {
+                removeMonitor(monitor)
+            }
+        } finally {
+            runOnMainSync { activity?.finish() }
+            waitForIdleSync()
+            dao.removePage(ref.path, digest)
+            app.library.removePosition(ref.path)
+            file.delete()
+        }
+    }
+
+    private suspend fun javascript(view: ReaderWeb, code: String): String {
+        val read = CompletableDeferred<String>()
+        runOnMainSync { view.evaluateJavascript(code) { read.complete(it.orEmpty()) } }
+        return withTimeout(10_000) { read.await() }
+    }
+
+    private suspend fun awaitReader(activity: Activity): ReaderWeb = withTimeout(15_000) {
+        var reader: ReaderWeb? = null
+        while (true) {
+            runOnMainSync { reader = readerView(activity.window.decorView) }
+            val shown = reader
+            if (shown != null && javascript(shown, "typeof window.archiveReader === 'object'") == "true") return@withTimeout shown
+            delay(80)
+        }
+        error("Reader unavailable")
+    }
+
+    private fun readerView(root: View): ReaderWeb? {
+        if (root is ReaderWeb) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) readerView(root.getChildAt(index))?.let { return it }
+        }
+        return null
+    }
+
     private suspend fun isolatedPdf() {
         val file = File.createTempFile("regression-", ".pdf", targetContext.cacheDir)
         val book = IsolatedPdfBook(targetContext)
@@ -232,10 +537,16 @@ class DeviceRegression : Instrumentation() {
                 (app.library.mostRecent(path)?.offset ?: 0) == 0) SystemClock.sleep(100)
             val saved = app.library.mostRecent(path)
             check(saved?.anchor == "pdf:1" && saved.offset > 0) { "Page two and its scroll must be persisted" }
+            val bookmark = requireNotNull(accessible(uiAutomation.rootInActiveWindow, "添加 PDF 书签"))
+            check(bookmark.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            withTimeout(6_000) {
+                while (dao.bookmarks(path).first().none { it.anchor == "pdf:1" }) delay(100)
+            }
         } finally {
             runOnMainSync { activity?.finish() }
             waitForIdleSync()
             app.library.removePosition(path)
+            dao.bookmarks(path).first().forEach { dao.removeBookmark(it.id) }
             dao.removePage(path, checksum)
             file.delete()
         }
@@ -246,20 +557,21 @@ class DeviceRegression : Instrumentation() {
         while (SystemClock.uptimeMillis() < deadline) {
             val root = uiAutomation.rootInActiveWindow
             if (root?.packageName == targetContext.packageName) {
-                pageBounds(root, "第 $number 页")?.let { return it }
+                accessible(root, "第 $number 页")?.let { return Rect().also(it::getBoundsInScreen) }
             }
             SystemClock.sleep(150)
         }
         error("PDF page $number did not become visible")
     }
 
-    private fun pageBounds(node: AccessibilityNodeInfo, label: String): Rect? {
+    private fun accessible(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {
+        if (node == null) return null
         if (node.contentDescription?.toString() == label && node.isVisibleToUser) {
-            return Rect().also(node::getBoundsInScreen)
+            return node
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            pageBounds(child, label)?.let { return it }
+            accessible(child, label)?.let { return it }
         }
         return null
     }

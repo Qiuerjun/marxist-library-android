@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.catalog.Chapter
+import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.Heading
 import app.marxistlibrary.reader.catalog.OpenPage
 import app.marxistlibrary.reader.openWebsite
@@ -88,7 +90,7 @@ import kotlinx.coroutines.withContext
 fun ArticleScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, siblings: List<Chapter>,
     back: () -> Unit, replace: (Chapter) -> Unit, open: (DocumentRoute) -> Unit, download: () -> Unit,
-    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit
+    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit, chooseSource: () -> Unit
 ) {
     val context = LocalContext.current
     val html by key(page.ref.path, page.digest) {
@@ -98,7 +100,9 @@ fun ArticleScreen(
                 val address = TextUtils.htmlEncode(page.ref.original)
                 val attribution = TextUtils.htmlEncode(page.details.attribution)
                 val rights = TextUtils.htmlEncode(page.details.rights)
-                page.file?.takeIf { it.isFile }?.readText()?.plus(
+                page.file?.takeIf { it.isFile }?.readText()?.let { html ->
+                    if (html.contains("<br", ignoreCase = true)) ArchiveMarkup.readingBody(html).html() else html
+                }?.plus(
                     """<div class="source-credit"><p>来源 <a href="$address">Marxists Internet Archive</a></p><p>$name $attribution $rights</p></div>"""
                 )
             }
@@ -135,13 +139,19 @@ fun ArticleScreen(
         onLink = { uri ->
             model.action {
                 val ref = model.mirrors.fromSharedText(uri.toString())
-                if (ref == null) openWebsite(context, uri.toString())
+                if (ref == null || ArchiveMarkup.externalFormat(ref.path) != null) openWebsite(context, uri.toString())
                 else open(DocumentRoute(ref.path, ref.anchor, if (ref.path == route.path) route.edition else ref.path))
             }
         },
-        back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal
+        back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal,
+        chooseSource = chooseSource
     )
 }
+
+private val textAnchorSaver = listSaver<TextAnchor?, Any>(
+    save = { anchor -> anchor?.let { listOf(it.id, it.quote, it.offset) }.orEmpty() },
+    restore = { TextAnchor(it[0] as String, it[1] as String, it[2] as Int) }
+)
 
 // The same text reader presents safe archive HTML and EPUB chapters.
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,7 +162,7 @@ fun TextReader(
     siblings: List<Chapter> = emptyList(), previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
     openChapter: (Chapter) -> Unit = {}, onLink: (Uri) -> Unit,
     back: () -> Unit, download: () -> Unit, favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit,
-    searchBook: (() -> Unit)? = null
+    chooseSource: () -> Unit, searchBook: (() -> Unit)? = null, showSectionContents: Boolean = true
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
@@ -169,11 +179,18 @@ fun TextReader(
     }
     val title = route.title.ifBlank { page.title }
     var initial by remember(route, page.digest, anchorPrefix) { mutableStateOf<TextAnchor?>(null) }
+    var lastAnchor by rememberSaveable(route, anchorPrefix, stateSaver = textAnchorSaver) {
+        mutableStateOf<TextAnchor?>(null)
+    }
     LaunchedEffect(route, page.digest, anchorPrefix) {
-        val previousLocation = model.library.mostRecent(route.edition)?.takeIf { it.path == route.path && it.anchor.startsWith(anchorPrefix) }
-        initial = if (route.anchor.isNotBlank() || route.quote.isNotBlank())
+        // A search result or contents link picks where to enter the first time.
+        initial = lastAnchor ?: if (route.anchor.isNotBlank() || route.quote.isNotBlank()) {
             TextAnchor(route.anchor.removePrefix(anchorPrefix), route.quote, route.offset)
-        else previousLocation?.let { TextAnchor(it.anchor.removePrefix(anchorPrefix), it.quote, it.offset) } ?: TextAnchor()
+        } else {
+            model.library.mostRecent(route.edition)
+                ?.takeIf { it.path == route.path && it.anchor.startsWith(anchorPrefix) }
+                ?.let { TextAnchor(it.anchor.removePrefix(anchorPrefix), it.quote, it.offset) } ?: TextAnchor()
+        }
     }
     var browser by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderWeb?>(null) }
     var rendererFailed by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
@@ -188,11 +205,18 @@ fun TextReader(
     var footnote by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderFootnote?>(null) }
     var location by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderLocation?>(null) }
     var leaving by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
-    var speaker by remember { mutableStateOf<Speech?>(null) }
+    var speaker by remember(route, page.digest, anchorPrefix) { mutableStateOf<Speech?>(null) }
     val activeSection = contents.indexOfFirst { it.id == location?.section }
-    val activeChapter = siblings.indexOfFirst {
-        if (anchorPrefix.isEmpty()) it.ref.key == route.ref.key else it.ref.anchor == anchorPrefix
-    }.takeIf { it >= 0 } ?: siblings.indexOfFirst { anchorPrefix.isEmpty() && it.ref.path == route.path }
+    val activeChapter = if (anchorPrefix.isEmpty()) {
+        siblings.indexOfFirst { it.ref.key == route.ref.key }.takeIf { it >= 0 }
+            ?: siblings.indexOfFirst { it.ref.path == route.path }
+    } else {
+        val exact = anchorPrefix + location?.section.orEmpty()
+        siblings.indexOfFirst { it.ref.anchor == exact }.takeIf { it >= 0 }
+            ?: siblings.indexOfFirst { it.ref.anchor.startsWith(anchorPrefix) }
+    }
+    val visibleHeadings = if (showSectionContents) contents else emptyList()
+    val visibleSection = if (showSectionContents) activeSection else -1
     val currentLabel = contents.getOrNull(activeSection)?.title ?: siblings.getOrNull(activeChapter)?.title
         ?: if (contents.isEmpty()) "正文" else "正文开头"
 
@@ -218,10 +242,13 @@ fun TextReader(
         leaving = true
         val at = System.currentTimeMillis()
         web.capture { anchor ->
-            val savedAnchor = anchor ?: location?.anchor
+            val savedAnchor = anchor ?: lastAnchor
             readingScope.launch {
                 try {
-                    savedAnchor?.let { model.library.save(record(it, at)) }
+                    savedAnchor?.let {
+                        lastAnchor = it
+                        model.library.save(record(it, at))
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -249,11 +276,16 @@ fun TextReader(
         }
     }
     val currentCapture by rememberUpdatedState(browser)
-    DisposableEffect(lifecycle, route, anchorPrefix) {
+    DisposableEffect(lifecycle, route, page.digest, anchorPrefix) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 val at = System.currentTimeMillis()
-                currentCapture?.capture { anchor -> anchor?.let { model.action { model.library.save(record(it, at)) } } }
+                currentCapture?.capture { anchor ->
+                    (anchor ?: lastAnchor)?.let {
+                        lastAnchor = it
+                        model.action { model.library.save(record(it, at)) }
+                    }
+                }
                 speaker?.pause()
             }
         }
@@ -305,6 +337,7 @@ fun TextReader(
                 }
                 listOf<Pair<String, () -> Unit>>(
                     (if (saved) "取消收藏" else "收藏文献") to favorite,
+                    "内容来源与刷新" to { capture(chooseSource) },
                     (if (page.downloaded) "管理离线下载" else "离线下载") to download,
                     "篇内查找" to { searching = !searching },
                     "高亮选中文字" to { browser?.selection { mark(it, false) } },
@@ -336,7 +369,7 @@ fun TextReader(
             else Row(Modifier.fillMaxSize()) {
                 if (!immersive && wide && (contents.isNotEmpty() || siblings.isNotEmpty())) {
                     Surface(Modifier.width(265.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                        ReaderContents(contents, siblings, activeSection, activeChapter, PaddingValues(13.dp),
+                        ReaderContents(visibleHeadings, siblings, visibleSection, activeChapter, PaddingValues(13.dp),
                             ::jump) { capture { openChapter(it) } }
                     }
                 }
@@ -345,7 +378,10 @@ fun TextReader(
                         factory = { ctx ->
                             ReaderWeb(ctx, title, html, asset,
                                 onLink = { uri -> capture { currentLink(uri) } },
-                                onPosition = { location = it },
+                                onPosition = {
+                                    location = it
+                                    lastAnchor = it.anchor
+                                },
                                 onFootnote = { footnote = it },
                                 onSelection = ::mark,
                                 onReady = { opened ->
@@ -404,7 +440,9 @@ fun TextReader(
                 TextButton(onClick = { sheet = "contents" }, enabled = browser != null) { Text("目录") }
                 TextButton(onClick = { sheet = "appearance" }) { Text("排版") }
                 TextButton(onClick = {
-                    if (speaker == null) speaker = Speech(context) { browser?.go(TextAnchor(it)) }
+                    if (speaker == null) speaker = Speech(context, { browser?.go(TextAnchor(it)) }) { cursor, deliver ->
+                        browser?.spoken(cursor, deliver) ?: deliver(null)
+                    }
                     sheet = "speech"
                 }) { Text("朗读") }
                 IconAction(Glyph.NEXT, "下一章", next != null) { next?.let { capture(it) } }
@@ -413,7 +451,7 @@ fun TextReader(
     }
     if (sheet.isNotEmpty()) ModalBottomSheet(onDismissRequest = { sheet = "" }) {
         when (sheet) {
-            "contents" -> ReaderContents(contents, siblings, activeSection, activeChapter,
+            "contents" -> ReaderContents(visibleHeadings, siblings, visibleSection, activeChapter,
                 PaddingValues(start = 19.dp, end = 19.dp, bottom = 30.dp), ::jump) { chapter ->
                 sheet = ""
                 capture { openChapter(chapter) }
@@ -430,15 +468,17 @@ fun TextReader(
                     Text(state.problem.ifBlank {
                         if (!state.ready) "正在准备中文语音" else if (state.localVoice) "中文语音可离线使用" else "当前系统语音需要联网"
                     }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.size > 0) Text("${(state.index + 1).coerceAtMost(state.size)} / ${state.size} 个段落")
+                    if (state.loading) LoadingPanel("正在读取后续段落")
+                    else if (state.spoken > 0) Text("已朗读 ${state.spoken} 段")
                     SliderSetting("语速", preferences.speechRate, 65..160, "%") { model.action { model.settings.speechRate(it) } }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (state.playing) Button(onClick = voice::pause) { Text("暂停") }
                         else Button(onClick = {
-                            if (state.index < state.size) voice.resume()
-                            else browser?.spoken { if (it.isEmpty()) model.notice("当前页没有可朗读的段落") else voice.start(it) }
-                        }, enabled = state.ready && browser != null) { Text(if (state.index < state.size) "继续朗读" else "从当前位置朗读") }
-                        TextButton(onClick = voice::skip, enabled = state.index + 1 < state.size) { Text("下一段") }
+                            if (state.canContinue) voice.resume() else voice.start()
+                        }, enabled = state.ready && browser != null && !state.loading) {
+                            Text(if (state.canContinue) "继续朗读" else "从当前位置朗读")
+                        }
+                        TextButton(onClick = voice::skip, enabled = state.canSkip) { Text("下一段") }
                     }
                 }
             }
@@ -510,12 +550,18 @@ private fun ReaderContents(
         items(headings.size, key = { "section-" + headings[it].id }) { index ->
             val heading = headings[index]
             val active = index == activeSection
-            EntryRow(heading.title, if (active) "当前阅读位置" else "", Glyph.TOC, current = active) { jump(heading) }
+            Column(Modifier.padding(start = (heading.level - 1).coerceIn(0, 4).times(10).dp)) {
+                EntryRow(heading.title, if (active) "当前阅读位置" else "", Glyph.TOC, current = active) { jump(heading) }
+            }
         }
-        items(chapters.size, key = { "chapter-" + chapters[it].ref.key }) { index ->
+        items(chapters.size, key = { "chapter-$it-" + chapters[it].ref.key }) { index ->
             val chapter = chapters[index]
             val active = activeSection < 0 && index == activeChapter
-            EntryRow(chapter.title, if (active) "当前阅读位置" else "", current = active) { open(chapter) }
+            Column(Modifier.padding(start = (chapter.level - 1).coerceIn(0, 4).times(10).dp)) {
+                if (chapter.navigable) EntryRow(chapter.title, if (active) "当前阅读位置" else "", current = active) { open(chapter) }
+                else Text(chapter.title, Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.titleSmall)
+            }
         }
         if (headings.isEmpty() && chapters.isEmpty()) item { Text("这一页没有章节标题") }
     }

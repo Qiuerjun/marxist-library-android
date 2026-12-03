@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -36,6 +37,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.marxistlibrary.reader.ui.Glyph
 import app.marxistlibrary.reader.ui.IconAction
@@ -135,9 +139,14 @@ internal fun BasicPdfScreen(
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                 IconAction(Glyph.BACK, "上一页", shownPage > 1) { go(shownPage - 1) }
-                TextButton(onClick = { jumping = true }) { Text("$shownPage / ${book.count} 页") }
+                TextButton(onClick = { jumping = true }, modifier = Modifier.semantics {
+                    contentDescription = "第 $shownPage 页，共 ${book.count} 页，跳到指定页"
+                }) { Text("$shownPage / ${book.count} 页") }
                 IconAction(Glyph.NEXT, "下一页", shownPage < book.count) { go(shownPage + 1) }
                 TextButton(onClick = { scale = (scale - 0.25f).coerceAtLeast(1f) }, enabled = scale > 1f) { Text("缩小") }
+                TextButton(onClick = { scale = 1f }, modifier = Modifier.semantics {
+                    contentDescription = "缩放 ${(scale * 100).toInt()}%，恢复适宽"
+                }) { Text("${(scale * 100).toInt()}%") }
                 TextButton(onClick = { scale = (scale + 0.25f).coerceAtMost(2.5f) }, enabled = scale < 2.5f) { Text("放大") }
             }
         }
@@ -147,7 +156,9 @@ internal fun BasicPdfScreen(
         val requested = number.toIntOrNull()?.takeIf { it in 1..book.count }
         AlertDialog(
             onDismissRequest = { jumping = false }, title = { Text("跳到指定页") },
-            text = { OutlinedTextField(number, { number = it.filter(Char::isDigit).take(8) }, label = { Text("页码（1–${book.count}）") }) },
+            text = { OutlinedTextField(number, { number = it.filter(Char::isDigit).take(8) },
+                label = { Text("页码（1–${book.count}）") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) },
             confirmButton = { TextButton(onClick = { requested?.let(::go); jumping = false },
                 enabled = requested != null) { Text("跳转") } },
             dismissButton = { TextButton(onClick = { jumping = false }) { Text("取消") } }

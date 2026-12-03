@@ -149,8 +149,8 @@ fun GlyphIcon(
 
 @Composable
 fun IconAction(glyph: Glyph, description: String, enabled: Boolean = true, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled) {
-        GlyphIcon(glyph, description, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+        GlyphIcon(glyph, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
     }
 }
 

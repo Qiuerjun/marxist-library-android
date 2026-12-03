@@ -174,6 +174,10 @@ data class ParagraphMatch(
 private const val DownloadProtectsCache =
     "(digest != '' OR taskId IN (SELECT id FROM downloads WHERE state = 'RUNNING'))"
 
+private const val SearchCollection = "WITH RECURSIVE collection_paths(path) AS (" +
+    "SELECT :collection WHERE :collection != '' UNION SELECT directory_links.path FROM directory_links " +
+    "JOIN collection_paths ON directory_links.parent = collection_paths.path) "
+
 @Dao
 interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) fun putSeedCatalog(entries: List<CatalogEntry>)
@@ -182,8 +186,15 @@ interface LibraryDao {
     fun homeCatalog(): Flow<List<CatalogEntry>>
     @Query("SELECT * FROM catalog WHERE path = :path ORDER BY CASE WHEN anchor = '' THEN 0 ELSE 1 END LIMIT 1")
     fun entry(path: String): CatalogEntry?
-    @Query("SELECT * FROM catalog WHERE instr(searchable, :query) > 0 ORDER BY CASE WHEN title = :query THEN 0 ELSE 1 END, rank, key LIMIT 200")
-    fun findCatalog(query: String): List<CatalogEntry>
+    @Query(SearchCollection +
+        "SELECT * FROM catalog WHERE (:query = '' OR instr(searchable, :query) > 0) " +
+        "AND (:author = '' OR author = :author OR (category = '作者' AND title = :author)) " +
+        "AND (:collection = '' OR path IN (SELECT path FROM collection_paths)) " +
+        "AND (NOT :directoriesOnly OR kind = 'directory') ORDER BY rank, key")
+    fun findCatalog(query: String, author: String = "", collection: String = "", directoriesOnly: Boolean = false): List<CatalogEntry>
+    @Query("SELECT COUNT(*) FROM catalog") fun catalogCount(): Flow<Int>
+    @Query("SELECT COUNT(DISTINCT path) FROM paragraphs") fun indexedDocumentCount(): Flow<Int>
+    @Query("SELECT DISTINCT author FROM catalog WHERE author != '' ORDER BY author") fun catalogAuthors(): List<String>
     @Query("SELECT DISTINCT path FROM catalog WHERE kind = 'directory' AND path IN (:paths)")
     fun knownDirectories(paths: List<String>): List<String>
 
@@ -198,6 +209,8 @@ interface LibraryDao {
     @Query("DELETE FROM pages WHERE path = :path AND digest = :digest") fun removePage(path: String, digest: String)
     @Query("SELECT * FROM pages ORDER BY accessedAt ASC") fun pages(): List<SavedPage>
     @Query("SELECT path, format FROM pages WHERE path IN (:paths)") fun savedFormats(paths: List<String>): List<StoredFormat>
+    @Query("SELECT path FROM directory_links WHERE parent = :parent ORDER BY path") fun directoryChildren(parent: String): List<String>
+    @Query("SELECT fetchedAt FROM pages WHERE path = :path") fun lastFetched(path: String): Long?
     @Query("SELECT DISTINCT path FROM download_items WHERE " + DownloadProtectsCache)
     fun cacheProtectedPaths(): List<String>
     @Query("SELECT EXISTS(SELECT 1 FROM download_items WHERE path = :path AND " + DownloadProtectsCache + ")")
@@ -267,14 +280,18 @@ interface LibraryDao {
         released.forEach(::removeUnpinnedParagraphs)
         return released
     }
-    @Query(
+    @Query(SearchCollection +
         "SELECT paragraphs.rowid AS id, paragraphs.path, paragraphs.digest, paragraphs.anchor, " +
             "paragraphs.text, pages.title FROM paragraphs " +
             "JOIN paragraph_index ON paragraphs.rowid = paragraph_index.rowid " +
             "LEFT JOIN pages ON paragraphs.path = pages.path " +
-            "WHERE paragraph_index MATCH :terms AND instr(paragraphs.normalized, :query) > 0 LIMIT 160"
+            "WHERE paragraph_index MATCH :terms AND instr(paragraphs.normalized, :query) > 0 " +
+            "AND (:collection = '' OR paragraphs.path IN (SELECT path FROM collection_paths)) " +
+            "AND (:author = '' OR EXISTS(SELECT 1 FROM catalog WHERE catalog.path = paragraphs.path AND author = :author)) " +
+            "ORDER BY paragraphs.rowid LIMIT :limit OFFSET :offset"
     )
-    fun findParagraphs(terms: String, query: String): List<ParagraphMatch>
+    fun findParagraphs(terms: String, query: String, author: String = "", collection: String = "",
+        limit: Int = 160, offset: Int = 0): List<ParagraphMatch>
 }
 
 @Database(

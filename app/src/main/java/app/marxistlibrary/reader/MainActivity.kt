@@ -54,7 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable private data object CatalogRoute : NavKey
-@Serializable private data object SearchRoute : NavKey
+@Serializable private data class SearchRoute(val collection: String = "", val title: String = "") : NavKey
 @Serializable private data object ShelfRoute : NavKey
 @Serializable private data object SettingsRoute : NavKey
 @Serializable private data class DownloadRoute(val id: Int) : NavKey
@@ -71,7 +71,8 @@ data class DocumentRoute(
     val offset: Int = 0,
     val digest: String = "",
     val textOnly: Boolean = false,
-    val ancestors: List<String> = emptyList()
+    val ancestors: List<String> = emptyList(),
+    val sourceOverride: String? = null
 ) : NavKey {
     val ref get() = ArchiveRef(path, anchor)
 
@@ -107,7 +108,7 @@ class MainActivity : ComponentActivity() {
         val stack = rememberNavBackStack(CatalogRoute)
         val notices = remember { SnackbarHostState() }
         val current = stack.lastOrNull()
-        val tabs = listOf(Triple(CatalogRoute, "文库", Glyph.BOOK), Triple(SearchRoute, "搜索", Glyph.FIND),
+        val tabs = listOf(Triple(CatalogRoute, "文库", Glyph.BOOK), Triple(SearchRoute(), "搜索", Glyph.FIND),
             Triple(ShelfRoute, "书架", Glyph.SHELF))
         fun open(key: NavKey) {
             if (stack.lastOrNull() != key) stack.add(key)
@@ -181,9 +182,12 @@ class MainActivity : ComponentActivity() {
                     popTransitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
                     entryProvider = entryProvider {
                         entry<CatalogRoute> {
-                            CatalogScreen(model, ::open, { open(SearchRoute) }, { open(SettingsRoute) })
+                            CatalogScreen(model, ::open, { open(SearchRoute()) }, { open(SettingsRoute) })
                         }
-                        entry<SearchRoute> { SearchScreen(model, ::open, { open(SettingsRoute) }) }
+                        entry<SearchRoute> { route ->
+                            SearchScreen(model, ::open, { open(SettingsRoute) }, route.collection, route.title,
+                                back = if (route.collection.isEmpty()) null else ::back)
+                        }
                         entry<ShelfRoute> {
                             ShelfScreen(model, ::open, { open(DownloadRoute(it)) }, { open(SettingsRoute) })
                         }
@@ -193,7 +197,8 @@ class MainActivity : ComponentActivity() {
                         entry<DocumentRoute> { route ->
                             DocumentScreen(model, route, ::back, ::open, ::replace, ::openDirectory, { open(SettingsRoute) },
                                 download = { open(DownloadRoute(it)) },
-                                openOriginal = { open(OriginalPageRoute(it)) })
+                                openOriginal = { open(OriginalPageRoute(it)) },
+                                searchCollection = { path, title -> open(SearchRoute(path, title)) })
                         }
                     }
                 )

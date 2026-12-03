@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marxistlibrary.reader.CatalogEntry
 import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
+import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.ArchiveProgress
 import app.marxistlibrary.reader.catalog.ArchiveStage
 import app.marxistlibrary.reader.catalog.Chapter
@@ -56,9 +59,11 @@ import app.marxistlibrary.reader.catalog.OpenPage
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.reader.ArticleScreen
 import app.marxistlibrary.reader.reader.AttachmentScreen
+import app.marxistlibrary.reader.openWebsite
 import app.marxistlibrary.reader.settings.CoverStyle
 import app.marxistlibrary.reader.shareText
 import app.marxistlibrary.reader.sources.ArchiveRef
+import app.marxistlibrary.reader.sources.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -72,17 +77,32 @@ fun DocumentScreen(
     openDirectory: (DocumentRoute) -> Unit,
     settings: () -> Unit,
     download: (Int) -> Unit,
-    openOriginal: (String) -> Unit
+    openOriginal: (String) -> Unit,
+    searchCollection: (String, String) -> Unit
 ) {
     val context = LocalContext.current
-    var reload by remember { mutableStateOf(0) }
+    val external = ArchiveMarkup.externalFormat(route.path)
+    if (external != null) {
+        Column(Modifier.fillMaxSize()) {
+            Toolbar(route.title.ifBlank { "原始附件" }, back)
+            MessagePanel("$external 附件", "可在浏览器中打开或下载原文件", "打开原文件", {
+                if (!openWebsite(context, route.ref.original)) model.notice("找不到可打开链接的浏览器")
+            })
+        }
+        return
+    }
+    var reload by rememberSaveable(route) { mutableStateOf(0) }
+    var selectedSource by rememberSaveable(route) { mutableStateOf(route.sourceOverride) }
+    var sourcePicker by rememberSaveable(route) { mutableStateOf(false) }
+    val sources by model.mirrors.sources.collectAsStateWithLifecycle(initialValue = emptyList())
+    val prefs by model.preferences.collectAsStateWithLifecycle()
     var page by remember(route) {
         mutableStateOf(if (route.textOnly || route.anchor.isNotBlank()) null else model.archive.seedPreview(route.ref))
     }
     var entry by remember(route) { mutableStateOf<CatalogEntry?>(null) }
     var siblings by remember(route.parent) { mutableStateOf(emptyList<Chapter>()) }
     var problem by remember(route) { mutableStateOf<String?>(null) }
-    val opening = remember(route, reload) { MutableStateFlow<ArchiveProgress?>(ArchiveProgress(ArchiveStage.CACHE)) }
+    val opening = remember(route, reload, selectedSource) { MutableStateFlow<ArchiveProgress?>(ArchiveProgress(ArchiveStage.CACHE)) }
     val progress by opening.collectAsStateWithLifecycle()
     val title = page?.title ?: route.title.ifBlank { "文献" }
     val favoriteFlow = model.library.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -94,15 +114,16 @@ fun DocumentScreen(
         val release = model.archive.keepOpen(route.path)
         onDispose(release)
     }
-    LaunchedEffect(route, reload) {
+    LaunchedEffect(route, reload, selectedSource) {
         problem = null
         try {
             entry = model.archive.entry(route.path)
-            page = model.archive.open(route.ref, force = reload > 0, progress = { opening.value = it })
+            page = model.archive.open(route.ref, force = reload > 0, selectedSource = selectedSource, progress = { opening.value = it })
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             problem = error.message ?: "这个页面暂时无法打开"
+            if (page != null && selectedSource != null) model.notice(problem.orEmpty())
         } finally {
             opening.value = null
         }
@@ -119,8 +140,8 @@ fun DocumentScreen(
         }
     }
 
-    fun addDownloads(current: OpenPage, chapters: List<Chapter> = emptyList(), recursive: Boolean = false) {
-        if (!current.details.downloadsAllowed) {
+    fun addDownloads(current: OpenPage?, chapters: List<Chapter> = emptyList(), recursive: Boolean = false) {
+        if (current?.details?.downloadsAllowed == false) {
             model.notice("站方对此文献设置了下载限制")
             return
         }
@@ -130,7 +151,9 @@ fun DocumentScreen(
             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         model.action {
-            val id = model.downloads.add(ArchiveRef(current.ref.path), entry?.title ?: current.title, chapters, recursive)
+            val id = model.downloads.add(ArchiveRef(route.path), current?.title ?: entry?.title ?: route.title.ifBlank {
+                route.path.substringBefore('?').substringAfterLast('/')
+            }, chapters, recursive)
             download(id)
         }
     }
@@ -145,11 +168,40 @@ fun DocumentScreen(
     }
 
     fun sibling(chapter: Chapter) {
+        if (ArchiveMarkup.externalFormat(chapter.ref.path) != null) {
+            model.action {
+                val address = model.archive.originalAddress(chapter.ref, page?.source.orEmpty())
+                if (!openWebsite(context, address)) model.notice("找不到可打开链接的浏览器")
+            }
+            return
+        }
         replace(route.copy(path = chapter.ref.path, anchor = chapter.ref.anchor, title = chapter.title, quote = "",
             offset = 0, digest = ""))
     }
 
     val current = page
+    val pickSource = { sourcePicker = true }
+    val origin = sources.find { it.id == current?.source }?.title ?: current?.source.orEmpty()
+    fun returnToLocal() {
+        selectedSource = null
+        reload = 0
+    }
+    if (sourcePicker) DocumentSources(
+        sources, origin, current?.downloaded == true || current?.onlinePreview == true, problem,
+        dismiss = { sourcePicker = false }, local = {
+            sourcePicker = false
+            returnToLocal()
+        }, choose = { id ->
+            sourcePicker = false
+            selectedSource = id
+            reload++
+        }, preferred = prefs.fixedSource
+    )
+    if (current != null && selectedSource != null && progress != null) {
+        AlertDialog(onDismissRequest = ::returnToLocal, title = { Text("正在从所选来源获取") },
+            text = { progress?.let { ArchiveLoadingPanel(it) } },
+            confirmButton = { TextButton(onClick = ::returnToLocal) { Text("取消") } })
+    }
     val openOriginalPage: () -> Unit = {
         model.action {
             openOriginal(model.archive.originalAddress(current?.ref ?: route.ref, current?.source.orEmpty()))
@@ -159,11 +211,19 @@ fun DocumentScreen(
         Column(Modifier.fillMaxSize()) {
             Toolbar(title, back)
             val stage = progress
-            if (stage != null) ArchiveLoadingPanel(stage)
+            if (stage != null) {
+                ArchiveLoadingPanel(stage)
+                if (selectedSource == null && PageFormat.fromPath(route.path) in setOf(PageFormat.PDF, PageFormat.EPUB)) {
+                    TextButton(onClick = { addDownloads(null) }, Modifier.align(Alignment.CenterHorizontally)) {
+                        Text("转入后台下载")
+                    }
+                }
+            }
             else {
                 MessagePanel("暂时无法打开", problem.orEmpty(), "重试", { reload++ }, "打开原网页",
                     openOriginalPage)
                 TextButton(onClick = settings, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("检查或切换镜像") }
+                TextButton(onClick = pickSource, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("从其他来源获取") }
             }
         }
         return
@@ -172,10 +232,10 @@ fun DocumentScreen(
     when {
         current.format == PageFormat.PDF || current.format == PageFormat.EPUB ->
             AttachmentScreen(model, current, route, back, { addDownloads(current) }, { toggleFavorite(current) }, favorite,
-                openOriginalPage)
+                openOriginalPage, pickSource)
         current.format == PageFormat.ARTICLE || (route.textOnly || route.anchor.isNotBlank()) && current.file != null ->
             ArticleScreen(model, current, route, siblings, back, ::sibling, open, { addDownloads(current) },
-                { toggleFavorite(current) }, favorite, openOriginalPage)
+                { toggleFavorite(current) }, favorite, openOriginalPage, pickSource)
         else -> {
             val independent = entry?.category == "作者" || route.path == "/chinese/" || entry?.category == "专题"
             val trail by produceState(
@@ -189,43 +249,71 @@ fun DocumentScreen(
                 current.ref.path, chapter.title, ancestors = ancestorPaths
             )
             DirectoryPage(
-                model = model, page = current, title = entry?.title ?: current.title, author = entry?.author.orEmpty(),
+                model = model, page = current, title = entry?.title ?: current.title, author = entry?.author.orEmpty(), origin = origin,
                 back = back, favorite = favorite, toggleFavorite = { toggleFavorite(current) },
-                refresh = { reload++ }, progress = progress, problem = problem,
+                refresh = pickSource, progress = progress, problem = problem,
                 trail = trail,
                 openAncestor = { index ->
                     val step = trail[index]
                     openDirectory(DocumentRoute(step.ref.path, title = step.title, parent = ancestorPaths.getOrNull(index - 1).orEmpty(),
                         ancestors = ancestorPaths.take((index - 1).coerceAtLeast(0))))
                 },
-                openChapter = { open(childRoute(it)) },
+                openChapter = { chapter ->
+                    if (ArchiveMarkup.externalFormat(chapter.ref.path) != null) {
+                        model.action {
+                            val address = model.archive.originalAddress(chapter.ref, current.source)
+                            if (!openWebsite(context, address)) model.notice("找不到可打开链接的浏览器")
+                        }
+                    } else open(childRoute(chapter))
+                },
                 openLatest = {
                     model.action {
                         val latest = model.library.mostRecent(route.edition)
                         if (latest != null && latest.path != current.ref.path) {
                             open(DocumentRoute.from(latest).copy(parent = current.ref.path, ancestors = ancestorPaths))
                         } else {
-                            current.chapters.firstOrNull()?.let {
+                            current.chapters.firstOrNull { ArchiveMarkup.supportedPath(it.ref.path) }?.let {
                                 open(childRoute(it))
                             }
                         }
                     }
                 },
-                readPage = { open(route.copy(textOnly = true)) },
+                readPage = { open(route.copy(textOnly = true, sourceOverride = current.source.takeIf { current.onlinePreview })) },
                 download = { selection -> addDownloads(current, selection, recursive = true) },
-                openOriginal = openOriginalPage
+                openOriginal = openOriginalPage,
+                search = { searchCollection(current.ref.path, current.title) }
             )
         }
     }
 }
 
+@Composable
+private fun DocumentSources(
+    sources: List<Source>, origin: String, hasLocal: Boolean, problem: String?,
+    dismiss: () -> Unit, local: () -> Unit, choose: (String) -> Unit, preferred: String
+) {
+    AlertDialog(onDismissRequest = dismiss, title = { Text("内容来源") }, text = {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
+            item {
+                Text(if (origin.isBlank()) "当前页面来自本机目录" else "当前副本 · $origin")
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+            if (hasLocal) item { EntryRow("使用离线副本", icon = Glyph.BOOK, onClick = local) }
+            item { EntryRow("自动选源并重新获取", icon = Glyph.REFRESH) { choose("") } }
+            items(sources, key = { it.id }) { source ->
+                EntryRow(source.title, if (source.id == preferred) "设置中选用的镜像" else "", Glyph.LINK) { choose(source.id) }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectoryPage(
-    model: LibraryModel, page: OpenPage, title: String, author: String, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
+    model: LibraryModel, page: OpenPage, title: String, author: String, origin: String, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
     refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, openAncestor: (Int) -> Unit,
     openChapter: (Chapter) -> Unit,
-    openLatest: () -> Unit, readPage: () -> Unit, download: (List<Chapter>) -> Unit, openOriginal: () -> Unit
+    openLatest: () -> Unit, readPage: () -> Unit, download: (List<Chapter>) -> Unit, openOriginal: () -> Unit, search: () -> Unit
 ) {
     val context = LocalContext.current
     val preferences by model.preferences.collectAsStateWithLifecycle()
@@ -234,6 +322,7 @@ private fun DirectoryPage(
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var filter by rememberSaveable { mutableStateOf("") }
     val shown = page.chapters.filter { it.title.contains(filter.trim(), ignoreCase = true) }
+    val downloadable = page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) }
     val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (trail.isNotEmpty()) DirectoryBreadcrumbs(trail, title, openAncestor)
@@ -244,22 +333,25 @@ private fun DirectoryPage(
                     if (author.isNotBlank()) Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(if (page.digest.isBlank()) "本机目录 · ${page.chapters.size} 个条目" else "${page.chapters.size} 个条目",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (origin.isNotBlank()) Text(origin, style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (page.chapters.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
+                if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
                 TextButton(onClick = toggleFavorite) { Text(if (favorite) "取消收藏" else "收藏") }
                 if (page.file != null) TextButton(onClick = readPage) { Text("阅读本页") }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 TextButton(onClick = { download(emptyList()) }, enabled = page.details.downloadsAllowed) { Text("下载全部") }
-                TextButton(onClick = { selectionMode = !selectionMode }, enabled = page.chapters.isNotEmpty()) {
+                TextButton(onClick = { selectionMode = !selectionMode }, enabled = downloadable.isNotEmpty()) {
                     Text(if (selectionMode) "结束选择" else "选择章节")
                 }
                 TextButton(onClick = openOriginal) { Text("原网页") }
+                TextButton(onClick = search) { Text("在此目录搜索") }
             }
             if (selectionMode) {
-                Button(onClick = { download(page.chapters.filter { it.ref.key in selected }) }, enabled = selected.isNotEmpty()) {
+                Button(onClick = { download(downloadable.filter { it.ref.key in selected }) }, enabled = selected.isNotEmpty()) {
                     Text("下载所选（${selected.size}）")
                 }
             }
@@ -276,7 +368,7 @@ private fun DirectoryPage(
 
     Column(Modifier.fillMaxSize()) {
         Toolbar(title, back) {
-            IconAction(Glyph.REFRESH, "刷新目录", enabled = progress == null, action = refresh)
+            IconAction(Glyph.REFRESH, "内容来源与刷新", enabled = progress == null, action = refresh)
             IconAction(Glyph.LINK, "分享原文") { shareText(context, page.ref.original, "分享文献") }
         }
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -289,7 +381,10 @@ private fun DirectoryPage(
                     if (!wide) item("details") { details() }
                     item("filter") { search() }
                     items(shown, key = { it.ref.key }) { chapter ->
-                        if (selectionMode) {
+                        val format = ArchiveMarkup.externalFormat(chapter.ref.path)
+                        if (format != null) {
+                            EntryRow(chapter.title, "$format · 在浏览器打开", Glyph.LINK) { openChapter(chapter) }
+                        } else if (selectionMode) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = chapter.ref.key in selected, onCheckedChange = { checked ->
                                     selected = if (checked) selected + chapter.ref.key else selected - chapter.ref.key

@@ -54,7 +54,7 @@ import java.io.File
 @Composable
 fun AttachmentScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, back: () -> Unit, download: () -> Unit,
-    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit
+    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit, chooseSource: () -> Unit
 ) {
     val file = page.file
     if (file == null) {
@@ -68,14 +68,14 @@ fun AttachmentScreen(
     fun external() {
         if (!openAttachment(context, file, page.format)) model.notice("找不到可以打开此格式的应用")
     }
-    if (page.format == PageFormat.PDF) PdfScreen(model, page, route, file, back, download, favorite, saved, ::external, openOriginal)
-    else EpubScreen(model, page, route, file, back, download, favorite, saved, ::external, openOriginal)
+    if (page.format == PageFormat.PDF) PdfScreen(model, page, route, file, back, download, favorite, saved, ::external, openOriginal, chooseSource)
+    else EpubScreen(model, page, route, file, back, download, favorite, saved, ::external, openOriginal, chooseSource)
 }
 
 @Composable
 private fun EpubScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, file: File, back: () -> Unit, download: () -> Unit,
-    favorite: () -> Unit, saved: Boolean, external: () -> Unit, openOriginal: () -> Unit
+    favorite: () -> Unit, saved: Boolean, external: () -> Unit, openOriginal: () -> Unit, chooseSource: () -> Unit
 ) {
     val context = LocalContext.current
     val publication by produceState<Result<EpubBook>?>(null, file) {
@@ -87,19 +87,20 @@ private fun EpubScreen(
     var quote by rememberSaveable(file.path) { mutableStateOf("") }
     var offset by rememberSaveable(file.path) { mutableStateOf(0) }
     var showSearch by rememberSaveable(file.path) { mutableStateOf(false) }
-    var seek by remember(file.path) { mutableIntStateOf(0) }
+    var seek by rememberSaveable(file.path) { mutableIntStateOf(0) }
     LaunchedEffect(book, route) {
         if (book != null && index < 0) {
             val recent = model.library.mostRecent(route.edition)?.takeIf { it.path == route.path }
             wanted = route.anchor.ifBlank { recent?.anchor.orEmpty() }
             quote = route.quote.ifBlank { recent?.quote.orEmpty() }
             offset = if (route.anchor.isNotBlank()) route.offset else recent?.offset ?: 0
-            index = pageIndex(wanted.substringBeforeLast(':'), "epub:", book.chapters.size)
+            index = chapterIndex(wanted, book.chapters.size)
         }
     }
-    val section by produceState<Result<EpubPage>?>(null, book, index) {
-        value = null
-        if (book != null && index >= 0) value = withContext(Dispatchers.IO) { runCatching { book.page(index) } }
+    val section by key(book, index) {
+        produceState<Result<EpubPage>?>(null) {
+            if (book != null && index >= 0) value = withContext(Dispatchers.IO) { runCatching { book.page(index) } }
+        }
     }
     val content = section?.getOrNull()
     if (book == null || content == null || index < 0) {
@@ -112,7 +113,12 @@ private fun EpubScreen(
         return
     }
     val chapters = remember(book) {
-        book.chapters.mapIndexed { chapterNumber, chapter -> Chapter(ArchiveRef(page.ref.path, "epub:$chapterNumber:"), chapter.title) }
+        book.contents.mapIndexed { number, item ->
+            val anchor = if (item.chapter == null) "epub-group:$number" else "epub:${item.chapter}:${item.anchor}"
+            Chapter(ArchiveRef(page.ref.path, anchor), item.title, item.level, item.chapter != null)
+        }.ifEmpty {
+            book.chapters.mapIndexed { number, chapter -> Chapter(ArchiveRef(page.ref.path, "epub:$number:"), chapter.title) }
+        }
     }
     val branch = "epub:$index:"
     fun change(target: Int, anchor: String = "") {
@@ -131,14 +137,17 @@ private fun EpubScreen(
             content.html, content.headings, branch, asset = { book.image(content, it) }, siblings = chapters,
             previous = if (index > 0) ({ change(index - 1) }) else null,
             next = if (index < book.chapters.lastIndex) ({ change(index + 1) }) else null,
-            openChapter = { chapter -> change(pageIndex(chapter.ref.anchor.substringBeforeLast(':'), "epub:", chapters.size)) },
+            openChapter = { chapter ->
+                val target = chapter.ref.anchor.removePrefix("epub:").substringAfter(':', "")
+                change(chapterIndex(chapter.ref.anchor, book.chapters.size), target)
+            },
             onLink = { uri ->
                 if (uri.host == ReaderWeb.Host && uri.pathSegments.firstOrNull() == "epub") {
                     uri.lastPathSegment?.toIntOrNull()?.let { change(it, uri.fragment.orEmpty()) }
                 } else if (uri.host != "epub.invalid") openWebsite(context, uri.toString())
             },
-            back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal,
-            searchBook = { showSearch = true }
+            back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal, chooseSource = chooseSource,
+            searchBook = { showSearch = true }, showSectionContents = book.contents.isEmpty()
         )
     }
     if (showSearch) EpubSearchSheet(book, model.app.chinese::fold, { showSearch = false }) { match ->
@@ -203,8 +212,8 @@ private fun EpubSearchSheet(
     }
 }
 
-private fun pageIndex(anchor: String, prefix: String, size: Int): Int =
-    (anchor.removePrefix(prefix).toIntOrNull() ?: 0).coerceIn(0, (size - 1).coerceAtLeast(0))
+private fun chapterIndex(anchor: String, size: Int): Int =
+    (anchor.removePrefix("epub:").substringBefore(':').toIntOrNull() ?: 0).coerceIn(0, (size - 1).coerceAtLeast(0))
 
 private fun openAttachment(context: Context, file: File, format: PageFormat): Boolean {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)

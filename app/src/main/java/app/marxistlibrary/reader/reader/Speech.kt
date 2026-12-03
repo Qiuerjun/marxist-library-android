@@ -14,18 +14,26 @@ data class SpeechState(
     val ready: Boolean = false,
     val localVoice: Boolean = false,
     val playing: Boolean = false,
-    val index: Int = 0,
-    val size: Int = 0,
+    val loading: Boolean = false,
+    val spoken: Int = 0,
+    val canContinue: Boolean = false,
+    val canSkip: Boolean = false,
     val problem: String = ""
 )
 
 // Keep the current paragraph when the user pauses. Android owns voice synthesis.
-class Speech(context: Context, private val onAnchor: (String) -> Unit) {
+class Speech(
+    context: Context, private val onAnchor: (String) -> Unit,
+    private val load: (SpeechCursor?, (SpeechBatch?) -> Unit) -> Unit
+) {
     private val main = Handler(Looper.getMainLooper())
     private var closed = false
     private var sequence = 0
     private var rate = 1f
     private var paragraphs = emptyList<SpokenText>()
+    private var index = 0
+    private var nextBatch: SpeechCursor? = null
+    private var lastAnchor = ""
     var state by mutableStateOf(SpeechState())
         private set
     private val engine: TextToSpeech = TextToSpeech(context.applicationContext) { result ->
@@ -53,30 +61,34 @@ class Speech(context: Context, private val onAnchor: (String) -> Unit) {
         })
     }
 
-    fun start(values: List<SpokenText>) {
-        if (!state.ready || values.isEmpty()) return
-        paragraphs = values
-        state = state.copy(index = 0, size = values.size, problem = "")
-        say()
+    fun start() {
+        if (!state.ready || state.loading || state.playing) return
+        paragraphs = emptyList()
+        index = 0
+        nextBatch = null
+        lastAnchor = ""
+        state = state.copy(spoken = 0, problem = "")
+        loadBatch(null, play = true)
     }
 
     fun pause() {
         sequence++
         engine.stop()
-        state = state.copy(playing = false)
+        updatePlayback(playing = false)
     }
 
     fun resume() {
-        if (state.ready && paragraphs.isNotEmpty() && state.index < paragraphs.size) say()
+        if (state.ready && !state.loading) playCurrent()
     }
 
     fun skip() {
-        if (state.index + 1 < paragraphs.size) {
-            val playing = state.playing
-            pause()
-            state = state.copy(index = state.index + 1)
-            if (playing) say()
-        }
+        if (!state.canSkip) return
+        val playing = state.playing
+        pause()
+        index++
+        if (playing) playCurrent()
+        else if (index >= paragraphs.size) loadBatch(nextBatch, play = false)
+        else updatePlayback(playing = false)
     }
 
     fun rate(value: Int) {
@@ -90,12 +102,51 @@ class Speech(context: Context, private val onAnchor: (String) -> Unit) {
         engine.shutdown()
     }
 
-    private fun say() {
-        val next = paragraphs[state.index]
+    private fun updatePlayback(playing: Boolean, loading: Boolean = false) {
+        state = state.copy(playing = playing, loading = loading,
+            canContinue = index < paragraphs.size || nextBatch != null,
+            canSkip = !loading && (index + 1 < paragraphs.size || nextBatch != null))
+    }
+
+    private fun loadBatch(cursor: SpeechCursor?, play: Boolean) {
+        updatePlayback(playing = play, loading = true)
+        val request = ++sequence
+        load(cursor) { response ->
+            if (closed || request != sequence) return@load
+            if (response == null) {
+                updatePlayback(playing = false)
+                state = state.copy(problem = "暂时无法读取后续段落")
+                return@load
+            }
+            paragraphs = response.chunks
+            index = 0
+            nextBatch = response.next
+            if (paragraphs.isEmpty() && nextBatch != null) {
+                loadBatch(nextBatch, play)
+            } else if (play && paragraphs.isNotEmpty()) {
+                playCurrent()
+            } else {
+                updatePlayback(playing = false)
+                if (!state.canContinue && state.spoken == 0) state = state.copy(problem = "当前页没有可朗读的段落")
+            }
+        }
+    }
+
+    private fun playCurrent() {
+        if (index >= paragraphs.size) {
+            val next = nextBatch
+            if (next != null) loadBatch(next, play = true) else updatePlayback(playing = false)
+            return
+        }
+        val next = paragraphs[index]
         val token = (++sequence).toString()
         engine.setSpeechRate(rate)
-        state = state.copy(playing = true)
-        onAnchor(next.anchor)
+        updatePlayback(playing = true)
+        state = state.copy(problem = "")
+        if (next.anchor != lastAnchor) {
+            lastAnchor = next.anchor
+            onAnchor(next.anchor)
+        }
         if (engine.speak(next.text, TextToSpeech.QUEUE_FLUSH, null, token) == TextToSpeech.ERROR) {
             state = state.copy(playing = false, problem = "系统语音暂时无法朗读")
         }
@@ -107,8 +158,9 @@ class Speech(context: Context, private val onAnchor: (String) -> Unit) {
             if (error) {
                 state = state.copy(playing = false, problem = "系统语音暂时无法朗读")
             } else {
-                state = state.copy(index = state.index + 1)
-                if (state.index < state.size) say() else state = state.copy(playing = false)
+                index++
+                state = state.copy(spoken = state.spoken + 1)
+                playCurrent()
             }
         }
     }

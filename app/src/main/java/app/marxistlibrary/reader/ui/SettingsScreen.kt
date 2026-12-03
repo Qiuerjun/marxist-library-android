@@ -199,7 +199,7 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
             item("network") {
                 SectionTitle("网络与存储")
                 PreferenceRow("仅 Wi-Fi 下载", "限制后台下载使用的网络") {
-                    Switch(prefs.wifiOnly, { value -> model.action { model.settings.wifiOnly(value) } })
+                    Switch(prefs.wifiOnly, { value -> model.action { model.downloads.setWifiOnly(value) } })
                 }
                 PreferenceRow("使用系统代理", "允许系统代理连接公开镜像，镜像域名可由代理解析") {
                     Switch(prefs.useSystemProxy, { value -> model.action { model.settings.useSystemProxy(value) } })

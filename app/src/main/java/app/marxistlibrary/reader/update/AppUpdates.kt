@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -38,6 +39,16 @@ internal sealed interface AppUpdateStatus {
 
 internal data class UpdateProgress(val received: Long = 0, val verifying: Boolean = false)
 
+internal fun checkedUpdate(
+    installed: ReleaseVersion, release: GitHubRelease?, pending: AppUpdateStatus.Ready?
+): AppUpdateStatus = when {
+    release == null -> pending ?: AppUpdateStatus.NoRelease
+    pending != null && pending.release.version == release.version -> pending.copy(release = release)
+    pending != null && pending.release.version > release.version -> pending
+    release.version > installed -> AppUpdateStatus.Available(release)
+    else -> AppUpdateStatus.Current(release)
+}
+
 internal class AppUpdates(private val context: Context, private val scope: CoroutineScope) {
     private val github = GitHubReleases()
     private val manager = context.packageManager
@@ -54,7 +65,7 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
 
     fun check() {
         when (mutableStatus.value) {
-            AppUpdateStatus.Checking, is AppUpdateStatus.Downloading, is AppUpdateStatus.Ready -> return
+            AppUpdateStatus.Checking, is AppUpdateStatus.Downloading -> return
             else -> Unit
         }
         mutableStatus.value = AppUpdateStatus.Checking
@@ -62,10 +73,15 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
             mutableStatus.value = try {
                 val current = ReleaseVersion.parse(currentVersion)
                     ?: throw UpdateProblem("暂时无法识别当前应用的版本号")
-                val ready = withContext(Dispatchers.IO) { recoverPending(current) }
-                ready ?: when (val release = github.latest()) {
-                    null -> AppUpdateStatus.NoRelease
-                    else -> if (release.version > current) AppUpdateStatus.Available(release) else AppUpdateStatus.Current(release)
+                val pending = withContext(Dispatchers.IO) { recoverPending(current) }
+                try {
+                    if (pending != null && context.getSystemService(ConnectivityManager::class.java).activeNetwork == null) {
+                        pending.copy(message = "当前离线，可安装已下载的更新")
+                    } else {
+                        checkedUpdate(current, github.latest(), pending)
+                    }
+                } catch (connection: IOException) {
+                    pending?.copy(message = "暂时无法检查新版本，可安装已下载的更新") ?: throw connection
                 }
             } catch (problem: IOException) {
                 AppUpdateStatus.Failed(problem.detail("暂时无法连接 GitHub，请检查网络或打开发布页"))

@@ -37,6 +37,7 @@ import app.marxistlibrary.reader.MainActivity
 import app.marxistlibrary.reader.Paragraph
 import app.marxistlibrary.reader.R
 import app.marxistlibrary.reader.catalog.Archive
+import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.ArchiveProgress
 import app.marxistlibrary.reader.catalog.ArchiveStage
 import app.marxistlibrary.reader.catalog.Chapter
@@ -86,13 +87,17 @@ class Downloads(
 ) {
     private val dao = database.library()
     private val mutexes = Array(32) { Mutex() }
+    private val scheduling = Mutex()
     private val loading = MutableStateFlow<Map<Int, DownloadProgress>>(emptyMap())
     val transfers = loading.asStateFlow()
     val tasks = dao.tasks()
     fun items(id: Int) = dao.observeItems(id)
     fun task(id: Int) = dao.observeTask(id)
 
-    suspend fun add(root: ArchiveRef, title: String, chapters: List<Chapter> = emptyList(), recursive: Boolean = false): Int {
+    suspend fun add(root: ArchiveRef, title: String, chapters: List<Chapter> = emptyList(), recursive: Boolean = false): Int =
+        scheduling.withLock { addScheduled(root, title, chapters, recursive) }
+
+    private suspend fun addScheduled(root: ArchiveRef, title: String, chapters: List<Chapter>, recursive: Boolean): Int {
         val selection = if (chapters.isEmpty()) listOf(Chapter(root, title)) else chapters.distinctBy { it.ref.path }
         require(selection.size <= MaxPages) { "目录较大，请选择卷册或章节下载" }
         val key = digest(root.path + "|" + recursive + "|" + selection.map { it.ref.path }.sorted().joinToString("|"))
@@ -107,27 +112,52 @@ class Downloads(
             }
         }
         when (task.state) {
-            "PAUSED", "CANCELLED", "FAILED", "PARTIAL" -> resume(task.id)
+            "PAUSED", "CANCELLED", "FAILED", "PARTIAL" -> resumeScheduled(task.id)
             "QUEUED", "WAITING" -> schedule(task, immediate = true)
         }
         return task.id
     }
 
-    suspend fun resume(id: Int) {
+    suspend fun resume(id: Int) = scheduling.withLock { resumeScheduled(id) }
+
+    private suspend fun resumeScheduled(id: Int) {
         val task = change(id, "QUEUED") ?: return
         cancelSchedule(id, task.generation - 1)
         schedule(task, immediate = true)
     }
 
-    suspend fun pause(id: Int, cancel: Boolean = false) {
+    suspend fun pause(id: Int, cancel: Boolean = false) = scheduling.withLock { stopScheduled(id, cancel) }
+
+    private suspend fun stopScheduled(id: Int, cancel: Boolean) {
         val task = change(id, if (cancel) "CANCELLED" else "PAUSED") ?: return
         cancelSchedule(id, task.generation - 1)
     }
 
     suspend fun remove(id: Int) {
-        pause(id, cancel = true)
-        val released = withContext(Dispatchers.IO) { dao.removeDownload(id) }
+        val released = scheduling.withLock {
+            stopScheduled(id, cancel = true)
+            withContext(Dispatchers.IO) { dao.removeDownload(id) }
+        }
         archive.trimCache(releasedPaths = released)
+    }
+
+    suspend fun setWifiOnly(wifi: Boolean) = scheduling.withLock {
+        if (settings.current().wifiOnly == wifi) return@withLock
+        withContext(Dispatchers.IO + NonCancellable) {
+            settings.wifiOnly(wifi)
+            for (task in dao.activeDownloads()) rescheduleForNetwork(task, wifi)
+        }
+    }
+
+    private suspend fun rescheduleForNetwork(task: DownloadTask, wifi: Boolean) {
+        val renewed = database.withTransaction {
+            val current = dao.task(task.id) ?: return@withTransaction null
+            if (current.generation != task.generation || current.state !in Active) return@withTransaction null
+            current.copy(generation = task.generation + 1, state = "QUEUED", error = "",
+                updatedAt = System.currentTimeMillis()).also(dao::putTask)
+        } ?: return
+        cancelSchedule(renewed.id, task.generation)
+        scheduleWorker(renewed, wifi)
     }
 
     private suspend fun change(id: Int, state: String): DownloadTask? = withContext(Dispatchers.IO) {
@@ -153,6 +183,7 @@ class Downloads(
                 .setExtras(PersistableBundle().apply {
                     putInt("id", task.id)
                     putInt("generation", task.generation)
+                    putBoolean("wifi", wifi)
                 })
             if (wifi) info.setRequiredNetwork(wifiRequest()) else info.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             val result = runCatching { context.getSystemService(JobScheduler::class.java).schedule(info.build()) }.getOrNull()
@@ -168,6 +199,7 @@ class Downloads(
         }
         val request = OneTimeWorkRequestBuilder<DownloadWork>()
             .setInputData(workDataOf("id" to task.id, "generation" to task.generation))
+            .addTag(networkTag(wifi))
             .setConstraints(constraints.build())
             .setInitialDelay((task.retryAt - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
@@ -175,19 +207,31 @@ class Downloads(
         WorkManager.getInstance(context).enqueueUniqueWork(workerName(task.id, task.generation), ExistingWorkPolicy.KEEP, request)
     }
 
-    suspend fun deferToWorker(id: Int, generation: Int) {
-        val task = withContext(Dispatchers.IO) { dao.task(id) } ?: return
+    suspend fun deferToWorker(id: Int, generation: Int) = scheduling.withLock {
+        val task = withContext(Dispatchers.IO) { dao.task(id) } ?: return@withLock
         if (task.generation == generation && task.state in Active) schedule(task, immediate = false)
     }
 
-    internal suspend fun restoreInterrupted() = withContext(Dispatchers.IO) {
+    internal suspend fun restoreInterrupted() = scheduling.withLock {
+        withContext(Dispatchers.IO) { restoreScheduled() }
+    }
+
+    private suspend fun restoreScheduled() {
         val scheduler = context.getSystemService(JobScheduler::class.java)
         val work = WorkManager.getInstance(context)
         val wifi = settings.current().wifiOnly
         for (task in dao.activeDownloads()) {
             val native = scheduler.getPendingJob(nativeId(task.id))
-            if (native?.extras?.getInt("generation") == task.generation) continue
-            if (work.getWorkInfosForUniqueWorkFlow(workerName(task.id, task.generation)).first().any { !it.state.isFinished }) continue
+            if (native != null && native.extras.getInt("generation") == task.generation) {
+                if (!native.extras.containsKey("wifi") || native.extras.getBoolean("wifi") != wifi) rescheduleForNetwork(task, wifi)
+                continue
+            }
+            val scheduled = work.getWorkInfosForUniqueWorkFlow(workerName(task.id, task.generation)).first()
+                .filterNot { it.state.isFinished }
+            if (scheduled.isNotEmpty()) {
+                if (scheduled.none { networkTag(wifi) in it.tags }) rescheduleForNetwork(task, wifi)
+                continue
+            }
             if (task.state == "RUNNING") status(task, "WAITING", "等待恢复下载", retryAt = task.retryAt)
             scheduleWorker(task, wifi)
         }
@@ -270,7 +314,7 @@ class Downloads(
                 continue
             }
             val children = if (task.recursive && page.format == PageFormat.DIRECTORY && !item.discovered) {
-                page.chapters.filter { it.ref.path.startsWith(directory) }.distinctBy { it.ref.path }
+                page.chapters.filter { it.ref.path.startsWith(directory) && ArchiveMarkup.supportedPath(it.ref.path) }.distinctBy { it.ref.path }
                     .filterNot { child -> current.any { it.path == child.ref.path } }
             } else emptyList()
             if (current.size + children.size > MaxPages) {
@@ -350,6 +394,7 @@ class Downloads(
         private val Active = setOf("QUEUED", "WAITING", "RUNNING")
         private val Transient = setOf(ConnectionIssue.TIMEOUT, ConnectionIssue.DNS, ConnectionIssue.SERVER, ConnectionIssue.LIMITED)
         private fun workerName(id: Int, generation: Int) = "archive-download-$id-$generation"
+        private fun networkTag(wifi: Boolean) = if (wifi) "archive-wifi" else "archive-connected"
         private fun wifiRequest() = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
         private fun nativeId(id: Int) = 35_000 + id

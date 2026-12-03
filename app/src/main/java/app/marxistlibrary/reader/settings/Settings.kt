@@ -106,7 +106,8 @@ class Settings(context: Context) {
     }
 
     suspend fun current() = values.first()
-    internal suspend fun indexRevision() = store.data.first()[offlineIndexRevision] ?: 0
+    internal val indexVersion = store.data.map { it[offlineIndexRevision] ?: 0 }
+    internal suspend fun indexRevision() = indexVersion.first()
     internal suspend fun indexRevision(value: Int) = save(offlineIndexRevision, value)
 
     suspend fun appearance(value: Appearance) = save(appearance, value.name)

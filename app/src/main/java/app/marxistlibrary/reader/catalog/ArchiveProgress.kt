@@ -8,6 +8,7 @@ enum class ArchiveStage(val label: String) {
     PARSE("正在解析文献"),
     SAVE("正在保存文献"),
     INDEX("正在建立离线索引"),
+    CATALOG("正在补录下级目录"),
     UPDATES("正在同步文库更新")
 }
 

@@ -66,7 +66,7 @@ private val positionSaver = listSaver<PdfPosition?, Int>(
 @Composable
 internal fun PdfScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, file: File, back: () -> Unit, download: () -> Unit,
-    favorite: () -> Unit, saved: Boolean, external: () -> Unit, openOriginal: () -> Unit
+    favorite: () -> Unit, saved: Boolean, external: () -> Unit, openOriginal: () -> Unit, chooseSource: () -> Unit
 ) {
     val context = LocalContext.current
     val colors = LocalReaderColors.current
@@ -74,7 +74,7 @@ internal fun PdfScreen(
     val title = route.title.ifBlank { page.title }
     val supportsEnhanced = remember { PdfWeb.supported() }
     var basic by rememberSaveable(file.path, route) { mutableStateOf(!supportsEnhanced) }
-    var location by rememberSaveable(file.path, route, stateSaver = positionSaver) {
+    var location by rememberSaveable(route, stateSaver = positionSaver) {
         mutableStateOf<PdfPosition?>(null)
     }
 
@@ -108,14 +108,14 @@ internal fun PdfScreen(
         store(position)
     }
 
-    fun goToOriginal() {
+    fun saveAndOpen(open: () -> Unit) {
         val time = System.currentTimeMillis()
         scope.launch {
             (web?.capture() ?: location)?.let {
                 location = it
                 store(it, time)
             }
-            openOriginal()
+            open()
         }
     }
 
@@ -190,13 +190,13 @@ internal fun PdfScreen(
                 }
             } else {
                 IconAction(Glyph.SETTINGS, "阅读设置") { showSettings = true }
-                IconAction(Glyph.MARK, "添加 PDF 书签", location != null && problem == null) {
-                    scope.launch {
-                        val mark = web?.capture() ?: location ?: return@launch
-                        model.action {
-                            model.library.addMark(record(mark))
-                            model.notice("已添加第 ${mark.page} 页的书签")
-                        }
+            }
+            IconAction(Glyph.MARK, "添加 PDF 书签", location != null && (basic || problem == null)) {
+                scope.launch {
+                    val mark = web?.capture() ?: location ?: return@launch
+                    model.action {
+                        model.library.addMark(record(mark))
+                        model.notice("已添加第 ${mark.page} 页的书签")
                     }
                 }
             }
@@ -209,7 +209,8 @@ internal fun PdfScreen(
                     (if (saved) "取消收藏" else "收藏") to favorite,
                     "离线下载" to download,
                     "用其他阅读器打开" to external,
-                    "打开原网页" to ::goToOriginal
+                    "内容来源与刷新" to { saveAndOpen(chooseSource) },
+                    "打开原网页" to { saveAndOpen(openOriginal) }
                 ).forEach { (label, action) ->
                     DropdownMenuItem(text = { Text(label) }, onClick = { more = false; action() })
                 }

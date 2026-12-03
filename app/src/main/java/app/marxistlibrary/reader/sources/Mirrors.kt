@@ -187,12 +187,15 @@ class Mirrors(context: Context, private val dao: LibraryDao, private val prefere
         OfficialSources + dao.customMirrors().mapNotNull(::source)
     }
 
-    suspend fun candidates(path: String): List<Source> {
+    suspend fun candidates(path: String, selectedSource: String? = null): List<Source> {
         if (!online()) throw ArchiveProblem(ConnectionIssue.OFFLINE)
         val sources = all()
-        val fixed = preferences.current().fixedSource
+        val fixed = selectedSource ?: preferences.current().fixedSource
         if (fixed.isNotEmpty()) {
-            return sources.filter { it.id == fixed }.ifEmpty { listOf(MainSource) }.also {
+            return sources.filter { it.id == fixed }.ifEmpty {
+                if (selectedSource != null) throw ArchiveProblem(ConnectionIssue.MISSING)
+                listOf(MainSource)
+            }.also {
                 val until = blockedUntil[it.first().id] ?: 0
                 if (until > System.currentTimeMillis()) throw ArchiveProblem(ConnectionIssue.LIMITED)
             }

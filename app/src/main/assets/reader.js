@@ -13,6 +13,10 @@
         return text.replace(/\s+/g, ' ').trim();
     }
 
+    function compact(text) {
+        return text.replace(/\s+/g, '');
+    }
+
     function currentBlock() {
         var edge = Math.min(readingEdge, window.innerHeight / 5);
         var hit = document.elementFromPoint(window.innerWidth / 2, edge);
@@ -53,10 +57,11 @@
 
     function target(location) {
         var identified = location.anchor ? anchorNode(location.anchor) : null;
-        var quote = normalized(location.quote || '');
-        if (identified && (!quote || normalized(identified.textContent).indexOf(quote) !== -1)) return identified;
+        // Jsoup's indexed quotes include spaces at line breaks, where textContent may have none.
+        var quote = compact(location.quote || '');
+        if (identified && (!quote || compact(identified.textContent).indexOf(quote) !== -1)) return identified;
         if (!quote) return null;
-        var matches = blocks.filter(function (node) { return normalized(node.textContent).indexOf(quote) !== -1; });
+        var matches = blocks.filter(function (node) { return compact(node.textContent).indexOf(quote) !== -1; });
         return matches.length === 1 ? matches[0] : null;
     }
 
@@ -178,6 +183,42 @@
         return location;
     }
 
+    // A stored selection starts in one anchored block and can extend into later blocks.
+    // Compare rendered characters across nodes before making any changes to the page.
+    function matchingSpans(block, start, text) {
+        var wanted = compact(text);
+        if (!wanted) return [];
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        walker.currentNode = block;
+        var position = 0;
+        var spans = [];
+        var node;
+        while ((node = walker.nextNode())) {
+            var value = node.nodeValue;
+            if (start >= value.length) {
+                start -= value.length;
+                continue;
+            }
+            var from = -1;
+            var to = 0;
+            for (var index = start; index < value.length; index++) {
+                var character = value.charAt(index);
+                if (/\s/.test(character)) continue;
+                if (character !== wanted.charAt(position)) return [];
+                if (from < 0) from = index;
+                to = index + 1;
+                position++;
+                if (position === wanted.length) {
+                    spans.push([node, from, to]);
+                    return spans;
+                }
+            }
+            if (from >= 0) spans.push([node, from, to]);
+            start = 0;
+        }
+        return [];
+    }
+
     function restoreMarks(marks) {
         Array.from(document.querySelectorAll('mark[data-library-mark]')).forEach(function (mark) {
             var parent = mark.parentNode;
@@ -190,21 +231,9 @@
             if (!block || !item.selection) return;
             var text = block.textContent;
             var stored = Array.from(text).slice(0, item.offset || 0).join('').length;
-            var start = text.substr(stored, item.selection.length) === item.selection
-                ? stored : text.indexOf(item.selection);
-            if (start < 0) return;
-            var end = start + item.selection.length;
-            var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
-            var spans = [];
-            var index = 0;
-            var node;
-            while ((node = walker.nextNode()) && index < end) {
-                var length = node.nodeValue.length;
-                var from = Math.max(0, start - index);
-                var to = Math.min(length, end - index);
-                if (from < to) spans.push([node, from, to]);
-                index += length;
-            }
+            var spans = matchingSpans(block, stored, item.selection);
+            var exact = text.indexOf(item.selection);
+            if (!spans.length && exact >= 0) spans = matchingSpans(block, exact, item.selection);
             spans.forEach(function (span) {
                 var chosen = span[0].splitText(span[1]);
                 chosen.splitText(span[2] - span[1]);
@@ -216,22 +245,29 @@
         });
     }
 
-    function spokenParagraphs() {
-        var deduped = [];
-        var start = Math.max(0, blocks.indexOf(currentBlock()));
-        blocks.slice(start, start + 300).forEach(function (block) {
-            if (block.querySelector('[data-reading-anchor]')) return;
+    function spokenParagraphs(cursor) {
+        var chunks = [];
+        var start = cursor ? cursor.block : Math.max(0, blocks.indexOf(currentBlock()));
+        var end = Math.min(start + 300, blocks.length);
+        for (var index = start; index < end; index++) {
+            var block = blocks[index];
+            if (block.querySelector('[data-reading-anchor]')) continue;
             var text = normalized(block.innerText || block.textContent);
-            if (text.length < 2) return;
-            while (text.length > 1400) {
-                var cut = Math.max(text.lastIndexOf('。', 1400), text.lastIndexOf('；', 1400), text.lastIndexOf('，', 1400));
-                cut = cut < 500 ? 1400 : cut + 1;
-                deduped.push({text: text.slice(0, cut), anchor: block.id});
-                text = text.slice(cut);
+            if (text.length < 2) continue;
+            var offset = cursor && index === start ? cursor.offset : 0;
+            while (offset < text.length) {
+                if (chunks.length >= 60) return {chunks: chunks, next: {block: index, offset: offset}};
+                var cut = Math.min(offset + 1400, text.length);
+                if (cut < text.length) {
+                    var punctuation = Math.max(text.lastIndexOf('。', cut - 1), text.lastIndexOf('；', cut - 1), text.lastIndexOf('，', cut - 1));
+                    if (punctuation >= offset + 499) cut = punctuation + 1;
+                    else if (/[\uD800-\uDBFF]/.test(text.charAt(cut - 1))) cut--;
+                }
+                chunks.push({text: text.slice(offset, cut), anchor: block.id});
+                offset = cut;
             }
-            if (text) deduped.push({text: text, anchor: block.id});
-        });
-        return deduped;
+        }
+        return {chunks: chunks, next: end < blocks.length ? {block: end, offset: 0} : null};
     }
 
     function retryImage(image) {

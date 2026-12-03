@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import org.jsoup.parser.Parser
 import org.jsoup.nodes.TextNode
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
@@ -20,6 +21,7 @@ import java.util.concurrent.Semaphore
 import java.util.zip.ZipFile
 
 data class EpubChapter(val title: String, val entry: String)
+internal data class EpubContents(val title: String, val chapter: Int?, val anchor: String, val level: Int)
 data class EpubImage(val entry: String, val bytes: Int)
 data class EpubPage(val html: String, val headings: List<Heading>, val images: Map<String, EpubImage>)
 internal data class EpubMatch(val chapter: Int, val anchor: String, val text: String)
@@ -39,7 +41,9 @@ internal fun epubImageFits(width: Int, height: Int): Boolean =
     width in 1..8192 && height in 1..8192 && width.toLong() * height <= 12_000_000
 
 // Resolve reading order from the EPUB spine and serve approved entries directly from the package.
-class EpubBook private constructor(private val file: File, val chapters: List<EpubChapter>) {
+class EpubBook private constructor(
+    private val file: File, val chapters: List<EpubChapter>, internal val contents: List<EpubContents>
+) {
     private val imageReads = Semaphore(2, true)
 
     fun page(index: Int): EpubPage = ZipFile(file).use { zip ->
@@ -82,7 +86,9 @@ class EpubBook private constructor(private val file: File, val chapters: List<Ep
                 else -> Unit
             }
         }
-        val headings = ArchiveMarkup.contents(safe.body())
+        val headings = contents.filter { it.chapter == index && it.anchor.isNotEmpty() }
+            .map { Heading(it.anchor, it.title, it.level) }.distinctBy { it.id }
+            .ifEmpty { ArchiveMarkup.contents(safe.body()) }
         EpubPage(safe.body().html(), headings, images)
     }
 
@@ -162,6 +168,7 @@ class EpubBook private constructor(private val file: File, val chapters: List<Ep
 
         private data class PackageItem(val name: String, val mime: String, val properties: String)
         private data class Link(val entry: String, val fragment: String?)
+        private data class NavItem(val title: String, val link: Link?, val level: Int)
 
         fun open(file: File): EpubBook = ZipFile(file).use { zip ->
             if (zip.size() > 30_000) throw IOException("电子书文件过大")
@@ -174,6 +181,7 @@ class EpubBook private constructor(private val file: File, val chapters: List<Ep
             val book = packagePath ?: throw IOException("没有找到 EPUB 书目")
             val items = linkedMapOf<String, PackageItem>()
             val order = mutableListOf<String>()
+            var ncxId: String? = null
             visit(required(zip, book, MaxMetadata)) { parser ->
                 when (parser.name) {
                     "item" -> {
@@ -184,28 +192,55 @@ class EpubBook private constructor(private val file: File, val chapters: List<Ep
                                 parser.getAttributeValue(null, "properties").orEmpty())
                         }
                     }
+                    "spine" -> ncxId = parser.getAttributeValue(null, "toc")
                     "itemref" -> parser.getAttributeValue(null, "idref")?.let { if (order.size < 2_000) order += it }
                 }
             }
-            val titles = chapterTitles(zip, items.values)
-            val chapters = order.mapNotNull(items::get)
+            val readingOrder = order.mapNotNull(items::get)
                 .filter { it.mime in setOf("application/xhtml+xml", "text/html") && zip.getEntry(it.name) != null }
-                .mapIndexed { index, item -> EpubChapter(titles[item.name] ?: "第 ${index + 1} 节", item.name) }
-                .distinctBy { it.entry }
+                .distinctBy { it.name }
+            val positions = readingOrder.mapIndexed { index, item -> item.name to index }.toMap()
+            val navigation = navigation(zip, items.values, items[ncxId]).filter { it.link == null || it.link.entry in positions }
+            val titles = navigation.filter { it.link != null }.sortedBy { !it.link?.fragment.isNullOrEmpty() }
+                .distinctBy { it.link?.entry }.associate { it.link?.entry to it.title }
+            val chapters = readingOrder.mapIndexed { index, item -> EpubChapter(titles[item.name] ?: "第 ${index + 1} 节", item.name) }
             if (chapters.isEmpty()) throw IOException("电子书中没有可阅读的章节")
-            EpubBook(file, chapters)
+            val contents = if (navigation.none { it.link != null }) emptyList() else navigation.map {
+                EpubContents(it.title, positions[it.link?.entry], it.link?.fragment.orEmpty(), it.level)
+            }
+            EpubBook(file, chapters, contents)
         }
 
-        private fun chapterTitles(zip: ZipFile, items: Collection<PackageItem>): Map<String, String> {
-            val nav = items.firstOrNull { "nav" in it.properties.split(' ') } ?: return emptyMap()
+        private fun navigation(zip: ZipFile, items: Collection<PackageItem>, spineNcx: PackageItem?): List<NavItem> {
+            val nav = items.firstOrNull { "nav" in it.properties.split(' ') }
+            val modern = nav?.let { item ->
+                runCatching {
+                    val html = required(zip, item.name, MaxMetadata).toString(Charsets.UTF_8)
+                    val document = Jsoup.parse(html)
+                    val menus = document.select("nav")
+                    val toc = menus.firstOrNull { "toc" in it.attr("epub:type").split(' ') }
+                        ?: menus.singleOrNull { !it.hasAttr("epub:type") }
+                    toc?.select("li")?.asSequence()?.mapNotNull { row ->
+                        val label = row.children().firstOrNull { it.tagName() in setOf("a", "span") } ?: return@mapNotNull null
+                        val title = label.text().take(180).ifBlank { return@mapNotNull null }
+                        val level = row.parents().count { it.tagName() == "li" } + 1
+                        val link = if (label.tagName() == "a") resolve(item.name, label.attr("href")) ?: return@mapNotNull null else null
+                        NavItem(title, link, level)
+                    }?.take(2_000)?.toList().orEmpty()
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+            if (modern.any { it.link != null }) return modern
+            val ncx = spineNcx ?: items.firstOrNull { it.mime == "application/x-dtbncx+xml" } ?: return emptyList()
             return runCatching {
-                val html = required(zip, nav.name, MaxMetadata).toString(Charsets.UTF_8)
-                Jsoup.parse(html).select("nav a[href]").mapNotNull { link ->
-                    val name = resolve(nav.name, link.attr("href"))?.entry ?: return@mapNotNull null
-                    val label = link.text().take(180).ifBlank { return@mapNotNull null }
-                    name to label
-                }.toMap()
-            }.getOrDefault(emptyMap())
+                val xml = required(zip, ncx.name, MaxMetadata).toString(Charsets.UTF_8)
+                Jsoup.parse(xml, "", Parser.xmlParser()).select("navMap navPoint").asSequence().mapNotNull { point ->
+                    val title = point.children().firstOrNull { it.tagName() == "navLabel" }
+                        ?.text()?.take(180)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                    val path = point.children().firstOrNull { it.tagName() == "content" }?.attr("src").orEmpty()
+                    val link = resolve(ncx.name, path) ?: return@mapNotNull null
+                    NavItem(title, link, point.parents().count { it.tagName() == "navPoint" } + 1)
+                }.take(2_000).toList()
+            }.getOrDefault(emptyList())
         }
 
         private fun visit(bytes: ByteArray, tag: (XmlPullParser) -> Unit) {

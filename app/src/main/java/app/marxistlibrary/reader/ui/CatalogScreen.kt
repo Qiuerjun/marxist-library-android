@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,9 +44,7 @@ import app.marxistlibrary.reader.catalog.ArchiveStage
 import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.ReadingPosition
-import app.marxistlibrary.reader.openWebsite
 import app.marxistlibrary.reader.settings.CoverStyle
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.time.Instant
 import java.time.ZoneId
@@ -77,8 +74,8 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
         synchronization.value = ArchiveProgress(ArchiveStage.CACHE)
         model.action {
             try {
-                val total = model.archive.refreshCatalog { synchronization.value = it }
-                model.notice("目录已同步，共 $total 个入口")
+                val expanded = model.archive.expandCatalog { synchronization.value = it }
+                model.notice("目录已同步，本次补录 $expanded 个下级目录")
                 synchronization.value = ArchiveProgress(ArchiveStage.UPDATES)
                 runCatching { model.archive.refreshUpdates() }
             } finally {
@@ -200,67 +197,6 @@ private fun Featured(
                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimaryContainer)
             }
             GlyphIcon(Glyph.NEXT, size = 20.dp, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-}
-
-@Composable
-fun SearchScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, settings: () -> Unit) {
-    val context = LocalContext.current
-    var query by rememberSaveable { mutableStateOf("") }
-    var body by rememberSaveable { mutableStateOf(false) }
-    var entries by remember { mutableStateOf(emptyList<CatalogEntry>()) }
-    var paragraphs by remember { mutableStateOf(emptyList<app.marxistlibrary.reader.ParagraphMatch>()) }
-    var working by remember { mutableStateOf(false) }
-    val finished by model.downloads.tasks.collectAsStateWithLifecycle(initialValue = emptyList())
-    LaunchedEffect(query, body, finished.map { it.count }) {
-        val text = query.trim()
-        if (text.isBlank()) {
-            entries = emptyList()
-            paragraphs = emptyList()
-            working = false
-        } else {
-            working = true
-            delay(160)
-            if (body) paragraphs = model.archive.findParagraphs(text)
-            else entries = model.archive.findCatalog(text)
-            working = false
-        }
-    }
-    Column(Modifier.fillMaxSize()) {
-        Toolbar("搜索", actions = { IconAction(Glyph.SETTINGS, "设置", action = settings) })
-        OutlinedTextField(query, { query = it.take(180) }, Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            label = { Text("作者、作品或关键字") }, leadingIcon = { GlyphIcon(Glyph.FIND) },
-            trailingIcon = { if (query.isNotBlank()) IconAction(Glyph.CLOSE, "清空搜索") { query = "" } },
-            singleLine = true, shape = RoundedCornerShape(15.dp))
-        Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !body, onClick = { body = false }, label = { Text("书目") })
-            FilterChip(selected = body, onClick = { body = true }, label = { Text("离线正文") })
-            AssistChip(onClick = { openWebsite(context, "https://www.marxists.org/chinese/search/index.html") },
-                label = { Text("站内在线搜索") }, trailingIcon = { GlyphIcon(Glyph.LINK, size = 16.dp) })
-        }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp)) {
-            when {
-                query.isBlank() -> item {
-                    MessagePanel("搜索中文文献", if (body) "搜索已下载正文，输入至少两个汉字，也可使用篇内查找" else "支持作品名、作者和简繁通搜")
-                }
-                working -> item { LoadingPanel(if (body) "正在搜索离线正文" else "正在搜索文库目录") }
-                body && paragraphs.isEmpty() -> item { MessagePanel("未找到正文结果", "正文索引覆盖已下载的 HTML 文献。可尝试更短的词或切换到书目") }
-                !body && entries.isEmpty() -> item { MessagePanel("未找到书目", "可返回文库同步更多目录，或打开站内在线搜索") }
-                body -> items(paragraphs, key = { it.id }) { paragraph ->
-                    val title = paragraph.title?.takeIf(String::isNotBlank) ?: paragraph.path.substringAfterLast('/')
-                    EntryRow(title, paragraph.text.take(150), Glyph.FIND) {
-                        open(DocumentRoute(paragraph.path, paragraph.anchor, title = title,
-                            quote = paragraph.text.take(75), digest = paragraph.digest))
-                    }
-                }
-                else -> items(entries, key = { it.key }) { entry ->
-                    EntryRow(entry.title, listOf(entry.author, entry.category).filter(String::isNotBlank).joinToString(" · ")) {
-                        open(entry.route())
-                    }
-                }
-            }
         }
     }
 }
