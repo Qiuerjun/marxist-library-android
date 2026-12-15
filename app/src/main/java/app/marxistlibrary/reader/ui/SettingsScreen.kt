@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -273,7 +274,7 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
         AlertDialog(
             onDismissRequest = { clearWebDialog = false },
             title = { Text(stringResource(R.string.original_page_clear_data)) },
-            text = { Text(stringResource(R.string.original_page_clear_data_details)) },
+            text = { Text(stringResource(R.string.original_page_clear_data_details), Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = {
                     clearWebDialog = false
@@ -317,7 +318,10 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
     backup?.let { incoming ->
         AlertDialog(
             onDismissRequest = { backup = null }, title = { Text("恢复书架") },
-            text = { Text("备份含 ${incoming.favorites.size} 条收藏、${incoming.bookmarks.size} 条书签和 ${incoming.positions.size} 条阅读进度。同一条记录采用较新的内容。") },
+            text = {
+                Text("备份含 ${incoming.favorites.size} 条收藏、${incoming.bookmarks.size} 条书签和 ${incoming.positions.size} 条阅读进度。同一条记录采用较新的内容。",
+                    Modifier.verticalScroll(rememberScrollState()))
+            },
             confirmButton = { TextButton(onClick = {
                 backup = null
                 workOnBackup("正在恢复阅读记录") { model.library.merge(incoming); model.notice("备份恢复完成") }
@@ -335,7 +339,7 @@ private fun SourceDialog(dismiss: () -> Unit, submit: (String, String, Boolean) 
     AlertDialog(
         onDismissRequest = dismiss, title = { Text("添加镜像") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(title, { title = it.take(60) }, label = { Text("显示名称") }, singleLine = true)
                 OutlinedTextField(url, { url = it.take(600) }, label = { Text("HTTPS 基地址") }, singleLine = true)
                 PreferenceRow("信任局域网地址", "仅适用于此镜像，使用 HTTPS 直连") {

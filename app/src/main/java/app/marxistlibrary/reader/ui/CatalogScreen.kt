@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,8 +96,9 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
     Column(Modifier.fillMaxSize()) {
         Toolbar("中文马克思主义文库", actions = { IconAction(Glyph.SETTINGS, "设置", action = settings) })
         BoxWithConstraints(Modifier.weight(1f)) {
-            val columns = if (maxWidth >= 840.dp) 4 else 2
             val inset = if (maxWidth >= 840.dp) 36.dp else 20.dp
+            val labelWidth = with(LocalDensity.current) { MaterialTheme.typography.titleMedium.fontSize.toDp() }
+            val columns = ((maxWidth - inset * 2 + 10.dp) / (68.dp + labelWidth * 5)).toInt().coerceIn(1, 4)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = inset, end = inset, top = 6.dp, bottom = 28.dp),
@@ -185,8 +187,8 @@ private fun Featured(
     } else null
     Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.primaryContainer) {
-        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            BookCover(title, Modifier.size(91.dp, 113.dp), cover = cover)
+        Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            BookCover(title, Modifier.size(85.dp, 108.dp), cover = cover)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text(if (position != null) "继续阅读" else "经典文献", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary)

@@ -6,7 +6,6 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -17,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.text.htmlEncode
 import androidx.webkit.WebViewAssetLoader
 import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.settings.ReadingSettings
@@ -312,7 +312,7 @@ class ReaderWeb(
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-            <title>${TextUtils.htmlEncode(title)}</title>
+            <title>${title.htmlEncode()}</title>
             <link rel="stylesheet" href="/reader/layout.css">
             </head><body>$html<script src="/reader/notes.js"></script>
             <script src="/reader/layout.js"></script><script src="/reader/runtime.js"></script></body></html>

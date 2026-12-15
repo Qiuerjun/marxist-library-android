@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -85,9 +86,11 @@ fun DocumentScreen(
     if (external != null) {
         Column(Modifier.fillMaxSize()) {
             Toolbar(route.title.ifBlank { "原始附件" }, back)
-            MessagePanel("$external 附件", "可在浏览器中打开或下载原文件", "打开原文件", {
-                if (!openWebsite(context, route.ref.original)) model.notice("找不到可打开链接的浏览器")
-            })
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                MessagePanel("$external 附件", "可在浏览器中打开或下载原文件", "打开原文件", {
+                    if (!openWebsite(context, route.ref.original)) model.notice("找不到可打开链接的浏览器")
+                })
+            }
         }
         return
     }
@@ -210,20 +213,21 @@ fun DocumentScreen(
     if (current == null) {
         Column(Modifier.fillMaxSize()) {
             Toolbar(title, back)
-            val stage = progress
-            if (stage != null) {
-                ArchiveLoadingPanel(stage)
-                if (selectedSource == null && PageFormat.fromPath(route.path) in setOf(PageFormat.PDF, PageFormat.EPUB)) {
-                    TextButton(onClick = { addDownloads(null) }, Modifier.align(Alignment.CenterHorizontally)) {
-                        Text("转入后台下载")
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                val stage = progress
+                if (stage != null) {
+                    ArchiveLoadingPanel(stage)
+                    if (selectedSource == null && PageFormat.fromPath(route.path) in setOf(PageFormat.PDF, PageFormat.EPUB)) {
+                        TextButton(onClick = { addDownloads(null) }, Modifier.align(Alignment.CenterHorizontally)) {
+                            Text("转入后台下载")
+                        }
                     }
+                } else {
+                    MessagePanel("暂时无法打开", problem.orEmpty(), "重试", { reload++ }, "打开原网页",
+                        openOriginalPage)
+                    TextButton(onClick = settings, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("检查或切换镜像") }
+                    TextButton(onClick = pickSource, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("从其他来源获取") }
                 }
-            }
-            else {
-                MessagePanel("暂时无法打开", problem.orEmpty(), "重试", { reload++ }, "打开原网页",
-                    openOriginalPage)
-                TextButton(onClick = settings, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("检查或切换镜像") }
-                TextButton(onClick = pickSource, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("从其他来源获取") }
             }
         }
         return
@@ -307,6 +311,11 @@ private fun DocumentSources(
     }, confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
 }
 
+// Downloads.add treats an empty chapter list as the whole book. A refreshed directory may
+// have dropped every selected chapter, so that case must never reach the download action.
+internal fun selectedChapters(downloadable: List<Chapter>, selected: Set<String>): List<Chapter>? =
+    downloadable.filter { it.ref.key in selected }.ifEmpty { null }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectoryPage(
@@ -323,6 +332,7 @@ private fun DirectoryPage(
     var filter by rememberSaveable { mutableStateOf("") }
     val shown = page.chapters.filter { it.title.contains(filter.trim(), ignoreCase = true) }
     val downloadable = page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) }
+    val chosen = if (selectionMode && page.details.downloadsAllowed) selectedChapters(downloadable, selected) else null
     val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (trail.isNotEmpty()) DirectoryBreadcrumbs(trail, title, openAncestor)
@@ -344,15 +354,16 @@ private fun DirectoryPage(
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 TextButton(onClick = { download(emptyList()) }, enabled = page.details.downloadsAllowed) { Text("下载全部") }
-                TextButton(onClick = { selectionMode = !selectionMode }, enabled = downloadable.isNotEmpty()) {
+                TextButton(onClick = { selectionMode = !selectionMode },
+                    enabled = selectionMode || page.details.downloadsAllowed && downloadable.isNotEmpty()) {
                     Text(if (selectionMode) "结束选择" else "选择章节")
                 }
                 TextButton(onClick = openOriginal) { Text("原网页") }
                 TextButton(onClick = search) { Text("在此目录搜索") }
             }
             if (selectionMode) {
-                Button(onClick = { download(downloadable.filter { it.ref.key in selected }) }, enabled = selected.isNotEmpty()) {
-                    Text("下载所选（${selected.size}）")
+                Button(onClick = { chosen?.let(download) }, enabled = chosen != null) {
+                    Text("下载所选（${chosen?.size ?: 0}）")
                 }
             }
             if (progress != null) ArchiveLoadingPanel(progress)

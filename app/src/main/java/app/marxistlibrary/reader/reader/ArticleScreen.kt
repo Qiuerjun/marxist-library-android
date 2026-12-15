@@ -1,7 +1,6 @@
 package app.marxistlibrary.reader.reader
 
 import android.net.Uri
-import android.text.TextUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +46,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -55,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.text.htmlEncode
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -75,6 +75,7 @@ import app.marxistlibrary.reader.ui.IconAction
 import app.marxistlibrary.reader.ui.LoadingPanel
 import app.marxistlibrary.reader.ui.MessagePanel
 import app.marxistlibrary.reader.ui.LocalReaderColors
+import app.marxistlibrary.reader.ui.NoteDialog
 import app.marxistlibrary.reader.ui.SectionTitle
 import app.marxistlibrary.reader.ui.SliderSetting
 import app.marxistlibrary.reader.ui.Toolbar
@@ -96,10 +97,10 @@ fun ArticleScreen(
     val html by key(page.ref.path, page.digest) {
         produceState<String?>(null) {
             value = withContext(Dispatchers.IO) {
-                val name = TextUtils.htmlEncode(page.title)
-                val address = TextUtils.htmlEncode(page.ref.original)
-                val attribution = TextUtils.htmlEncode(page.details.attribution)
-                val rights = TextUtils.htmlEncode(page.details.rights)
+                val name = page.title.htmlEncode()
+                val address = page.ref.original.htmlEncode()
+                val attribution = page.details.attribution.htmlEncode()
+                val rights = page.details.rights.htmlEncode()
                 page.file?.takeIf { it.isFile }?.readText()?.let { html ->
                     if (html.contains("<br", ignoreCase = true)) ArchiveMarkup.readingBody(html).html() else html
                 }?.plus(
@@ -153,6 +154,11 @@ private val textAnchorSaver = listSaver<TextAnchor?, Any>(
     restore = { TextAnchor(it[0] as String, it[1] as String, it[2] as Int) }
 )
 
+private val selectionSaver = listSaver<ReaderSelection?, Any>(
+    save = { item -> item?.let { listOf(it.anchor.id, it.anchor.quote, it.anchor.offset, it.text) }.orEmpty() },
+    restore = { ReaderSelection(TextAnchor(it[0] as String, it[1] as String, it[2] as Int), it[3] as String) }
+)
+
 // The same text reader presents safe archive HTML and EPUB chapters.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,7 +207,9 @@ fun TextReader(
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var match by remember { mutableStateOf(0 to 0) }
-    var note by remember { mutableStateOf<ReaderSelection?>(null) }
+    var note by rememberSaveable(route, page.digest, anchorPrefix, stateSaver = selectionSaver) {
+        mutableStateOf<ReaderSelection?>(null)
+    }
     var footnote by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderFootnote?>(null) }
     var location by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderLocation?>(null) }
     var leaving by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
@@ -407,7 +415,7 @@ fun TextReader(
                                 onFind = { index, count -> match = index to count }
                             )
                         },
-                        modifier = Modifier.weight(1f).fillMaxSize(),
+                        modifier = Modifier.weight(1f).fillMaxSize().clipToBounds(),
                         onRelease = { web ->
                             if (browser === web) browser = null
                             web.close()
@@ -511,21 +519,13 @@ fun TextReader(
         }
     }
     note?.let { selection ->
-        var draft by remember(selection) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { note = null }, title = { Text("添加笔记") },
-            text = {
-                Column {
-                    Text(selection.text.take(160))
-                    OutlinedTextField(draft, { draft = it.take(10_000) }, label = { Text("笔记") }, minLines = 3)
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                model.action { model.library.addMark(record(selection.anchor), selection.text, draft); model.notice("笔记已保存") }
-                note = null
-            }) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { note = null }) { Text("取消") } }
-        )
+        NoteDialog("添加笔记", selection = selection.text, dismiss = { note = null }) { draft ->
+            model.action {
+                model.library.addMark(record(selection.anchor), selection.text, draft)
+                model.notice("笔记已保存")
+            }
+            note = null
+        }
     }
 }
 

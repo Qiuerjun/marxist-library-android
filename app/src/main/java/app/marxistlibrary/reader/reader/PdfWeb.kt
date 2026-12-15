@@ -2,7 +2,6 @@ package app.marxistlibrary.reader.reader
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.net.Uri
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -11,6 +10,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -66,7 +67,7 @@ internal class PdfWeb(
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.textZoom = 100
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
-        setBackgroundColor(Color.parseColor(colors.paper))
+        setBackgroundColor(colors.paper.toColorInt())
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
 
@@ -92,9 +93,13 @@ internal class PdfWeb(
             }
         }.build()
 
-        WebViewCompat.addWebMessageListener(this, "archivePdfAndroid", setOf(Origin)) {
-                _, message, source, mainFrame, _ ->
-            if (mainFrame && local(source) && !closed) receive(message.data)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(this, "archivePdfAndroid", setOf(Origin)) {
+                    _, message, source, mainFrame, _ ->
+                if (mainFrame && local(source) && !closed) receive(message.data)
+            }
+        } else {
+            post { if (!closed) onUnsupported() }
         }
         webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -126,7 +131,7 @@ internal class PdfWeb(
             }
         }
 
-        openingUrl = Uri.parse("$Origin/pdf/index.html").buildUpon()
+        openingUrl = "$Origin/pdf/index.html".toUri().buildUpon()
             .appendQueryParameter("length", fileSize.toString())
             .appendQueryParameter("page", start.page.toString())
             .appendQueryParameter("offset", start.offset.toString())
@@ -154,7 +159,7 @@ internal class PdfWeb(
     fun configure(options: PdfSettings, colors: ReaderColors) {
         if (theme != colors) {
             theme = colors
-            setBackgroundColor(Color.parseColor(colors.paper))
+            setBackgroundColor(colors.paper.toColorInt())
             if (engineReady) applyTheme()
         }
         if (this.options != options) {
@@ -181,8 +186,12 @@ internal class PdfWeb(
         if (closed) return
         closed = true
         removeCallbacks(startupDeadline)
-        WebViewCompat.removeWebMessageListener(this, "archivePdfAndroid")
-        if (!rendererGone) stopLoading()
+        if (!rendererGone) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(this, "archivePdfAndroid")
+            }
+            stopLoading()
+        }
         destroy()
     }
 

@@ -416,6 +416,7 @@ class DeviceRegression : Instrumentation() {
             activity = startActivitySync(Intent(Intent.ACTION_SEND).setClass(targetContext, MainActivity::class.java)
                 .setType("text/plain").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(Intent.EXTRA_TEXT, ref.original))
             val first = awaitReader(activity)
+            checkReaderToolbar()
             check(javascript(first, "window.archiveReader.go({anchor:'p35'})") == "true")
             withTimeout(8_000) {
                 while (app.library.mostRecent(ref.path)?.anchor != branch + "p35") delay(80)
@@ -439,6 +440,31 @@ class DeviceRegression : Instrumentation() {
             dao.removePage(ref.path, digest)
             app.library.removePosition(ref.path)
             file.delete()
+        }
+    }
+
+    // The accessibility node can remain clickable even when WebView paints over the icon.
+    private suspend fun checkReaderToolbar() {
+        val bounds = awaitControl("阅读操作")
+        delay(500)
+        val snapshot = requireNotNull(uiAutomation.takeScreenshot())
+        val screen = if (snapshot.config == Bitmap.Config.HARDWARE) {
+            snapshot.copy(Bitmap.Config.ARGB_8888, false).also { snapshot.recycle() }
+        } else snapshot
+        try {
+            check(bounds.intersect(0, 0, screen.width, screen.height))
+            var darkest = 255
+            var lightest = 0
+            for (y in bounds.top until bounds.bottom) {
+                for (x in bounds.left until bounds.right) {
+                    val level = Color.green(screen.getPixel(x, y))
+                    darkest = minOf(darkest, level)
+                    lightest = maxOf(lightest, level)
+                }
+            }
+            check(lightest - darkest > 60) { "Reader menu button is blank after opening the document" }
+        } finally {
+            screen.recycle()
         }
     }
 
@@ -552,16 +578,18 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
-    private fun awaitPage(number: Int): Rect {
+    private fun awaitPage(number: Int): Rect = awaitControl("第 $number 页")
+
+    private fun awaitControl(label: String): Rect {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
             val root = uiAutomation.rootInActiveWindow
             if (root?.packageName == targetContext.packageName) {
-                accessible(root, "第 $number 页")?.let { return Rect().also(it::getBoundsInScreen) }
+                accessible(root, label)?.let { return Rect().also(it::getBoundsInScreen) }
             }
             SystemClock.sleep(150)
         }
-        error("PDF page $number did not become visible")
+        error("Control did not become visible: $label")
     }
 
     private fun accessible(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {

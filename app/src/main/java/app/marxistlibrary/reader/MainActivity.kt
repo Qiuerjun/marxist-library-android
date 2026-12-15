@@ -3,7 +3,6 @@ package app.marxistlibrary.reader
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -29,6 +29,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -175,7 +176,7 @@ class MainActivity : ComponentActivity() {
             ) { padding ->
                 NavDisplay(
                     backStack = stack,
-                    modifier = Modifier.padding(padding),
+                    modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                     entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
                     onBack = ::back,
                     transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -208,7 +209,7 @@ class MainActivity : ComponentActivity() {
 }
 
 fun openWebsite(context: Context, address: String): Boolean {
-    val uri = Uri.parse(address)
+    val uri = address.toUri()
     if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) return false
     return try {
         context.startActivity(Intent(Intent.ACTION_VIEW, uri))

@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import android.text.format.Formatter
 import app.marxistlibrary.reader.catalog.Archive
 import app.marxistlibrary.reader.catalog.ArchiveProgress
@@ -158,6 +160,8 @@ fun IconAction(glyph: Glyph, description: String, enabled: Boolean = true, actio
 @Composable
 fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     TopAppBar(
+        // Older WebViews can paint over earlier siblings while the first page is being laid out.
+        modifier = Modifier.zIndex(1f),
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge) },
         navigationIcon = { if (back != null) IconAction(Glyph.BACK, "返回", action = back) },
         actions = { actions() }
@@ -243,8 +247,11 @@ fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = fals
                     drawLine(line.copy(alpha = 0.29f), Offset(size.width * 0.28f, y), Offset(size.width * 0.82f, y), strokeWidth = 1.dp.toPx())
                 }
             }
-            Text(title, Modifier.align(Alignment.TopStart).padding(start = 25.dp, top = 18.dp, end = 9.dp),
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
+            // This decorative spine repeats the scalable title beside it. Keep its lettering above the rules.
+            val density = LocalDensity.current
+            Text(title, Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 13.dp, end = 8.dp),
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif,
+                    fontSize = with(density) { 16.dp.toSp() }, lineHeight = with(density) { 20.dp.toSp() }),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }

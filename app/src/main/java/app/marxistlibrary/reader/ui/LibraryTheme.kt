@@ -13,6 +13,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.toColorInt
 import app.marxistlibrary.reader.settings.Appearance
 
 data class ReaderColors(val paper: String, val ink: String, val accent: String, val rule: String, val dark: Boolean)
@@ -31,7 +32,7 @@ fun LibraryTheme(appearance: Appearance, content: @Composable () -> Unit) {
         Appearance.PAPER -> Warm
         Appearance.DARK -> Night
     }
-    fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
+    fun color(hex: String) = Color(hex.toColorInt())
     val scheme = if (palette.dark) {
         darkColorScheme(
             primary = color(palette.accent), onPrimary = Color(0xFF4B1B18),

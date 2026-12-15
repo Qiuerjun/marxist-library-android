@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -19,7 +18,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,8 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.DocumentRoute
+import app.marxistlibrary.reader.DownloadItem
 import app.marxistlibrary.reader.DownloadTask
 import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.catalog.PageFormat
@@ -53,7 +51,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     val tabs = listOf("收藏", "书签与笔记", "最近阅读", "下载")
     var selected by rememberSaveable { mutableStateOf(tabs.first()) }
     var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var editing by remember { mutableStateOf<Bookmark?>(null) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     val paths = when (selected) {
         "收藏" -> favorites.orEmpty().map { it.path }
         "书签与笔记" -> marks.orEmpty().map { it.path }
@@ -117,7 +115,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                             "${type(item.path)} · $markType",
                             open = { open(DocumentRoute.from(item)) },
                             menu = listOf(
-                                "编辑笔记" to { editing = item },
+                                "编辑笔记" to { editingId = item.id },
                                 "删除" to { model.action { model.library.removeMark(item.id) } }
                             ))
                     }
@@ -146,17 +144,11 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
             }
         }
     }
-    editing?.let { bookmark ->
-        var draft by remember(bookmark.id) { mutableStateOf(bookmark.note) }
-        AlertDialog(
-            onDismissRequest = { editing = null }, title = { Text("编辑笔记") },
-            text = { OutlinedTextField(draft, { draft = it.take(10_000) }, label = { Text("笔记") }, minLines = 3, maxLines = 6) },
-            confirmButton = { TextButton(onClick = {
-                model.action { model.library.editMark(bookmark, draft) }
-                editing = null
-            }) { Text("保存") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }
-        )
+    editingId?.let { id -> marks?.find { it.id == id } }?.let { bookmark ->
+        NoteDialog("编辑笔记", initial = bookmark.note, dismiss = { editingId = null }) { draft ->
+            model.action { model.library.editMark(bookmark, draft) }
+            editingId = null
+        }
     }
 }
 
@@ -224,7 +216,10 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                             Button(onClick = { model.action { model.downloads.pause(id) } }) { Text("暂停") }
                             TextButton(onClick = { model.action { model.downloads.pause(id, cancel = true) } }) { Text("取消任务") }
                         }
-                        "COMPLETED" -> Button(onClick = { open(DocumentRoute(entry.root, title = entry.title)) }) { Text("离线阅读") }
+                        "COMPLETED" -> {
+                            val target = entry.offlineRoute(items)
+                            Button(enabled = target != null, onClick = { target?.let(open) }) { Text("离线阅读") }
+                        }
                         else -> Button(onClick = { model.action { model.downloads.resume(id) } }) { Text("继续或重试") }
                     }
                     TextButton(onClick = {
@@ -247,6 +242,13 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
             }
         }
     }
+}
+
+// A chapter selection does not pin the parent directory. It can be evicted while the book is offline.
+internal fun DownloadTask.offlineRoute(items: List<DownloadItem>): DocumentRoute? {
+    val saved = items.filter { it.taskId == id && it.digest.isNotBlank() }
+    val first = saved.firstOrNull { it.path == root } ?: saved.firstOrNull() ?: return null
+    return DocumentRoute(first.path, edition = root, title = if (first.path == root) title else first.title)
 }
 
 private fun downloadLabel(task: DownloadTask): String {
