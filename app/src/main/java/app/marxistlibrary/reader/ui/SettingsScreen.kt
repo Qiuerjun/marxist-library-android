@@ -53,6 +53,7 @@ import app.marxistlibrary.reader.settings.Appearance
 import app.marxistlibrary.reader.settings.CoverStyle
 import app.marxistlibrary.reader.settings.ReadingSettings
 import app.marxistlibrary.reader.settings.ReadingWidth
+import app.marxistlibrary.reader.settings.ReaderFont
 import app.marxistlibrary.reader.sources.ConnectionIssue
 import app.marxistlibrary.reader.sources.MainSource
 import app.marxistlibrary.reader.sources.ProbeResult
@@ -153,7 +154,7 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 30.dp)) {
             item("theme") {
                 SectionTitle("外观与排版")
-                AppearanceOptions(prefs.appearance) { value -> model.action { model.settings.appearance(value) } }
+                AppearanceOptions(model, prefs)
                 Text("封面样式", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CoverStyle.entries.forEach { style ->
@@ -440,23 +441,45 @@ private fun PreferenceRow(
 }
 
 @Composable
-fun AppearanceOptions(selected: Appearance, onSelect: (Appearance) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Appearance.entries.forEach { option -> FilterChip(selected == option, { onSelect(option) }, { Text(option.label) }) }
+fun AppearanceOptions(model: LibraryModel, preferences: ReadingSettings) {
+    val choices = Appearance.entries
+    LibraryTabs(choices.map { it.label }, preferences.appearance.label) { label ->
+        model.action { model.settings.appearance(choices.first { it.label == label }) }
+    }
+    if (preferences.appearance == Appearance.CUSTOM) {
+        val papers = listOf("象牙", "浅杏", "竹青", "雾蓝")
+        val inks = listOf("墨黑", "棕褐", "松绿", "深蓝")
+        Text("纸张", style = MaterialTheme.typography.labelLarge)
+        LibraryTabs(papers, papers[preferences.customPaper]) { label -> model.action { model.settings.paper(papers.indexOf(label)) } }
+        Text("墨色", style = MaterialTheme.typography.labelLarge)
+        LibraryTabs(inks, inks[preferences.customInk]) { label -> model.action { model.settings.ink(inks.indexOf(label)) } }
+        Text("山川与河流，历史与生活。", Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.titleMedium)
     }
 }
 
 @Composable
 fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
+    LibraryTabs(listOf("连续滚动", "横向分页"), if (preferences.paged) "横向分页" else "连续滚动") {
+        model.action { model.settings.paged(it == "横向分页") }
+    }
+    LibraryTabs(ReaderFont.entries.map { it.label }, preferences.font.label) { label ->
+        model.action { model.settings.font(ReaderFont.entries.first { it.label == label }) }
+    }
     SliderSetting("字号", preferences.fontSize, 12..34, "sp") { model.action { model.settings.fontSize(it) } }
     SliderSetting("行距", preferences.lineHeight, 130..230, "%") { model.action { model.settings.lineHeight(it) } }
     SliderSetting("段距", preferences.paragraphSpacing, 25..140, "%") { model.action { model.settings.paragraphSpacing(it) } }
     SliderSetting("页边距", preferences.margin, 10..42, "dp") { model.action { model.settings.margin(it) } }
+    PreferenceRow("点按两侧翻屏", if (preferences.paged) "轻点正文左侧翻到上一页、右侧翻到下一页" else "轻点正文左侧向前、右侧向后，保留一行上下文") {
+        Switch(preferences.tapEdges, { value -> model.action { model.settings.tapEdges(value) } })
+    }
+    PreferenceRow("上滑隐藏工具栏", "向上滑动阅读时自动收起，轻点正文中间恢复") {
+        Switch(preferences.autoHideTools, { value -> model.action { model.settings.autoHideTools(value) } })
+    }
     PreferenceRow("首行缩进", "正文段落缩进两个字") {
         Switch(preferences.firstLineIndent, { value -> model.action { model.settings.firstLineIndent(value) } })
     }
-    PreferenceRow("宋体优先", "使用设备提供的衬线字体") {
-        Switch(preferences.serif, { value -> model.action { model.settings.serif(value) } })
+    PreferenceRow("沉浸阅读信息", "收起工具栏后显示时间、进度和电量") {
+        Switch(preferences.showStatus, { value -> model.action { model.settings.showStatus(value) } })
     }
     Text("大屏行宽", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyLarge)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

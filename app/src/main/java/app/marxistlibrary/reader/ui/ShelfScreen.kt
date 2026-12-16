@@ -1,6 +1,15 @@
 package app.marxistlibrary.reader.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.style.TextOverflow
+import app.marxistlibrary.reader.settings.CoverStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,7 +24,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,27 +71,76 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     val formats = shelfFormats(model, paths)
     fun type(path: String) = (formats[path] ?: PageFormat.fromPath(path)).label
     fun matches(path: String) = typeFilter == null || type(path) == typeFilter
+    val grid by model.settings.gridView.collectAsStateWithLifecycle(initialValue = false)
+    val books = selected == "收藏" || selected == "最近阅读"
     Column(Modifier.fillMaxSize()) {
-        Toolbar("书架", actions = { IconAction(Glyph.SETTINGS, "设置与备份", action = settings) })
-        Row(Modifier.padding(horizontal = 20.dp).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tabs.forEach { name ->
-                FilterChip(selected == name, {
-                    selected = name
-                    typeFilter = null
-                }, { Text(name) })
+        Toolbar("书架", actions = {
+            if (books) IconAction(if (grid) Glyph.TOC else Glyph.GRID, if (grid) "切换列表" else "切换封面") {
+                model.action { model.settings.gridView(!grid) }
+            }
+            IconAction(Glyph.SETTINGS, "设置与备份", action = settings)
+        })
+        Box(Modifier.padding(horizontal = 12.dp)) {
+            LibraryTabs(tabs, selected) { name ->
+                selected = name
+                typeFilter = null
             }
         }
         if (paths.isNotEmpty()) {
-            Row(Modifier.padding(horizontal = 20.dp).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(typeFilter == null, { typeFilter = null }, { Text("全部类型") })
-                PageFormat.entries.forEach { format ->
-                    FilterChip(typeFilter == format.label, { typeFilter = format.label }, { Text(format.label) })
+            var expanded by remember(selected) { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                val count = when (selected) {
+                    "收藏" -> favorites.orEmpty().count { matches(it.path) }
+                    "最近阅读" -> recent.orEmpty().count { matches(it.path) }
+                    "书签与笔记" -> marks.orEmpty().count { matches(it.path) }
+                    else -> downloads.orEmpty().count { matches(it.root) }
+                }
+                Text("共 $count 项", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                Box {
+                    TextButton(onClick = { expanded = true }) {
+                        Text(typeFilter ?: "全部类型")
+                        GlyphIcon(Glyph.SETTINGS, "筛选类型", 16.dp, MaterialTheme.colorScheme.primary)
+                    }
+                    DropdownMenu(expanded, { expanded = false }) {
+                        (listOf(null) + PageFormat.entries.map { it.label }).forEach { label ->
+                            DropdownMenuItem(text = { Text(label ?: "全部类型") }, onClick = {
+                                typeFilter = label
+                                expanded = false
+                            }, trailingIcon = { if (label == typeFilter) GlyphIcon(Glyph.CHECK) })
+                        }
+                    }
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp)) {
+        if (grid && books && paths.any(::matches)) {
+            val preferences by model.preferences.collectAsStateWithLifecycle()
+            val showImage = preferences.coverStyle == CoverStyle.SOURCE_IMAGE
+            LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                if (selected == "收藏") {
+                    items(favorites.orEmpty().filter { matches(it.path) }, key = { "favorite-" + it.key }) { item ->
+                        CoverTile(model, showImage, item.path, item.title, item.author.ifBlank { type(item.path) },
+                            { open(DocumentRoute(item.path, item.anchor, title = item.title)) }, "取消收藏") {
+                            model.action { model.library.favorite(ArchiveRef(item.path, item.anchor), item.title, item.author, false) }
+                        }
+                    }
+                } else {
+                    items(recent.orEmpty().filter { matches(it.path) }, key = { "recent-" + it.edition }) { item ->
+                        val info = rememberResumeInfo(model, item)
+                        val detail = listOfNotNull(item.progress?.let { "$it%" }, if (info.chapter) item.title else null)
+                            .joinToString(" · ").ifBlank { item.quote.takeIf { it.startsWith("第 ") && it.endsWith(" 页") }
+                                ?: friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()) }
+                        CoverTile(model, showImage, info.coverPath, info.title, detail,
+                            { open(DocumentRoute.from(item)) }, "移除最近阅读") {
+                            model.action { model.library.removePosition(item.edition) }
+                        }
+                    }
+                }
+            }
+        } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
             if (paths.isNotEmpty() && paths.none(::matches)) {
                 item { MessagePanel("没有这个类型的文献", "可以切换筛选条件") }
             }
@@ -125,7 +184,10 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     if (known == null) item { LoadingPanel("正在读取最近阅读") }
                     else if (known.isEmpty()) item { MessagePanel("还没有阅读记录", "从文库打开一篇作品，阅读位置会自动保存") }
                     items(known.orEmpty().filter { matches(it.path) }, key = { it.edition }) { item ->
-                        ShelfRow(item.title, friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()), Glyph.BOOK, type(item.path),
+                        val info = rememberResumeInfo(model, item)
+                        val date = friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString())
+                        val detail = listOfNotNull(if (info.chapter) item.title else null, item.progress?.let { "$it%" }, date)
+                        ShelfRow(info.title, detail.joinToString(" · "), Glyph.BOOK, type(item.path),
                             open = { open(DocumentRoute.from(item)) },
                             menu = listOf("移除最近阅读" to { model.action { model.library.removePosition(item.edition) } }))
                     }
@@ -148,6 +210,32 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
         NoteDialog("编辑笔记", initial = bookmark.note, dismiss = { editingId = null }) { draft ->
             model.action { model.library.editMark(bookmark, draft) }
             editingId = null
+        }
+    }
+}
+
+@Composable
+private fun CoverTile(
+    model: LibraryModel, showImage: Boolean, path: String, title: String, detail: String,
+    open: () -> Unit, action: String, remove: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Surface(onClick = open) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            BookCover(title, Modifier.size(104.dp, 134.dp), cover = if (showImage) sourceCover(model.archive, path, cachedOnly = true) else null)
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Box {
+                    IconAction(Glyph.MORE, "更多操作") { expanded = true }
+                    DropdownMenu(expanded, { expanded = false }) {
+                        DropdownMenuItem(text = { Text(action) }, onClick = { expanded = false; remove() })
+                    }
+                }
+            }
         }
     }
 }
@@ -196,10 +284,15 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                 Text(entry.title, style = MaterialTheme.typography.headlineMedium)
                 Text("${type(entry.root)} · ${downloadLabel(entry)}", Modifier.padding(top = 8.dp, bottom = 12.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (entry.total > 0) LinearProgressIndicator(
-                    progress = { (entry.count.toFloat() / entry.total).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (entry.total > 0) Crossfade(entry.state == "COMPLETED", animationSpec = tween(220)) { done ->
+                    if (done) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GlyphIcon(Glyph.CHECK, color = MaterialTheme.colorScheme.primary)
+                        Text("已保存到本机", style = MaterialTheme.typography.labelLarge)
+                    } else LinearProgressIndicator(
+                        progress = { (entry.count.toFloat() / entry.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 val active = transfers[id]?.takeIf { entry.state == "RUNNING" && it.generation == entry.generation }
                 if (active != null) {
                     ArchiveLoadingPanel(active.archive, item = active.title)

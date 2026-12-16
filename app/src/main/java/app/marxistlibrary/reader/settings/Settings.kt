@@ -17,7 +17,14 @@ import java.io.IOException
 private val Context.settingsStore by preferencesDataStore("library_preferences")
 
 enum class Appearance(val label: String) {
-    SYSTEM("跟随系统"), LIGHT("浅色"), PAPER("暖纸"), DARK("深色")
+    SYSTEM("跟随系统"), LIGHT("浅色"), PAPER("暖纸"), DARK("深色"), CUSTOM("自定")
+}
+
+enum class ReaderFont(val label: String) { SANS("黑体"), SERIF("宋体"), KAI("霞鹜文楷") }
+
+internal fun recentTerms(previous: List<String>, query: String): List<String> {
+    val term = query.trim().replace(Regex("[\\r\\n]+"), " ").take(120)
+    return if (term.isEmpty()) previous else (listOf(term) + previous).distinct().take(10)
 }
 
 enum class CoverStyle(val label: String) {
@@ -43,9 +50,15 @@ data class ReadingSettings(
     val fontSize: Int = 18,
     val lineHeight: Int = 170,
     val margin: Int = 22,
-    val serif: Boolean = false,
+    val font: ReaderFont = ReaderFont.SANS,
+    val paged: Boolean = false,
+    val showStatus: Boolean = false,
+    val customPaper: Int = 0,
+    val customInk: Int = 0,
     val paragraphSpacing: Int = 80,
     val firstLineIndent: Boolean = true,
+    val tapEdges: Boolean = false,
+    val autoHideTools: Boolean = false,
     val readingWidth: ReadingWidth = ReadingWidth.STANDARD,
     val fixedSource: String = "",
     val wifiOnly: Boolean = false,
@@ -63,8 +76,17 @@ class Settings(context: Context) {
     private val fontSize = intPreferencesKey("font_size")
     private val lineHeight = intPreferencesKey("line_height")
     private val margin = intPreferencesKey("margin")
+    private val historyEnabled = booleanPreferencesKey("search_history_enabled")
+    private val terms = stringPreferencesKey("search_history")
+    private val readerFont = stringPreferencesKey("reader_font")
+    private val paged = booleanPreferencesKey("reader_paged")
+    private val showStatus = booleanPreferencesKey("reader_status")
+    private val paper = intPreferencesKey("custom_paper")
+    private val ink = intPreferencesKey("custom_ink")
     private val serif = booleanPreferencesKey("serif")
     private val paragraphSpacing = intPreferencesKey("paragraph_spacing")
+    private val tapEdges = booleanPreferencesKey("reader_tap_edges")
+    private val autoHideTools = booleanPreferencesKey("reader_auto_hide")
     private val firstLineIndent = booleanPreferencesKey("first_line_indent")
     private val readingWidth = stringPreferencesKey("reading_width")
     private val fixedSource = stringPreferencesKey("fixed_source")
@@ -73,6 +95,7 @@ class Settings(context: Context) {
     private val autoRefresh = booleanPreferencesKey("auto_refresh")
     private val lastUpdate = stringPreferencesKey("last_update")
     private val speechRate = intPreferencesKey("speech_rate")
+    private val shelfGrid = booleanPreferencesKey("shelf_grid")
     private val pdfMode = stringPreferencesKey("pdf_reading_mode")
     private val pdfAnimation = stringPreferencesKey("pdf_page_animation")
     private val pdfTapEdges = booleanPreferencesKey("pdf_tap_edges")
@@ -87,9 +110,16 @@ class Settings(context: Context) {
             fontSize = (saved[fontSize] ?: 18).coerceIn(12, 34),
             lineHeight = (saved[lineHeight] ?: 170).coerceIn(130, 230),
             margin = (saved[margin] ?: 22).coerceIn(10, 42),
-            serif = saved[serif] ?: false,
+            font = ReaderFont.entries.firstOrNull { it.name == saved[readerFont] }
+                ?: if (saved[serif] == true) ReaderFont.SERIF else ReaderFont.SANS,
+            paged = saved[paged] ?: false,
+            showStatus = saved[showStatus] ?: false,
+            customPaper = (saved[paper] ?: 0).coerceIn(0, 3),
+            customInk = (saved[ink] ?: 0).coerceIn(0, 3),
             paragraphSpacing = (saved[paragraphSpacing] ?: 80).coerceIn(25, 140),
             firstLineIndent = saved[firstLineIndent] ?: true,
+            tapEdges = saved[tapEdges] ?: false,
+            autoHideTools = saved[autoHideTools] ?: false,
             readingWidth = ReadingWidth.entries.firstOrNull { it.name == saved[readingWidth] } ?: ReadingWidth.STANDARD,
             fixedSource = saved[fixedSource].orEmpty(),
             wifiOnly = saved[wifiOnly] ?: false,
@@ -105,6 +135,9 @@ class Settings(context: Context) {
         )
     }
 
+    val gridView = store.data.map { it[shelfGrid] ?: false }
+    suspend fun gridView(value: Boolean) = save(shelfGrid, value)
+
     suspend fun current() = values.first()
     internal val indexVersion = store.data.map { it[offlineIndexRevision] ?: 0 }
     internal suspend fun indexRevision() = indexVersion.first()
@@ -115,8 +148,32 @@ class Settings(context: Context) {
     suspend fun fontSize(value: Int) = save(fontSize, value.coerceIn(12, 34))
     suspend fun lineHeight(value: Int) = save(lineHeight, value.coerceIn(130, 230))
     suspend fun margin(value: Int) = save(margin, value.coerceIn(10, 42))
-    suspend fun serif(value: Boolean) = save(serif, value)
+    suspend fun font(value: ReaderFont) = save(readerFont, value.name)
+    suspend fun paged(value: Boolean) = save(paged, value)
+    suspend fun showStatus(value: Boolean) = save(showStatus, value)
+    suspend fun paper(value: Int) = save(paper, value)
+    suspend fun ink(value: Int) = save(ink, value)
+
+    val searchHistory = store.data.map { saved ->
+        (saved[historyEnabled] == true) to saved[terms].orEmpty().lines().filter(String::isNotBlank)
+    }
+    suspend fun keepSearches(enabled: Boolean) {
+        store.edit {
+            it[historyEnabled] = enabled
+            if (!enabled) it.remove(terms)
+        }
+    }
+    suspend fun clearSearches() { store.edit { it.remove(terms) } }
+    suspend fun rememberSearch(query: String) {
+        store.edit {
+            if (it[historyEnabled] == true && query.isNotBlank()) {
+                it[terms] = recentTerms(it[terms].orEmpty().lines().filter(String::isNotBlank), query).joinToString("\n")
+            }
+        }
+    }
     suspend fun paragraphSpacing(value: Int) = save(paragraphSpacing, value.coerceIn(25, 140))
+    suspend fun tapEdges(value: Boolean) = save(tapEdges, value)
+    suspend fun autoHideTools(value: Boolean) = save(autoHideTools, value)
     suspend fun firstLineIndent(value: Boolean) = save(firstLineIndent, value)
     suspend fun readingWidth(value: ReadingWidth) = save(readingWidth, value.name)
     suspend fun fixedSource(value: String) = save(fixedSource, value)

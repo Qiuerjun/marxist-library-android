@@ -10,6 +10,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -17,7 +22,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -143,7 +154,7 @@ class MainActivity : ComponentActivity() {
             // Resolving a shared link reads the mirrors on disk. Clear it only after that work finishes.
             request.compareAndSet(supplied, null)
         }
-        LibraryTheme(preferences.appearance) {
+        LibraryTheme(preferences) {
             val dark = LocalReaderColors.current.dark
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -155,8 +166,17 @@ class MainActivity : ComponentActivity() {
                 contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
                 snackbarHost = { SnackbarHost(notices) },
                 bottomBar = {
-                    if (tabs.any { it.first == current }) {
-                        NavigationBar {
+                    val index = tabs.indexOfFirst { it.first == current }
+                    if (index >= 0) {
+                        val indicator by animateFloatAsState(index.toFloat(), tween(180))
+                        val accent = MaterialTheme.colorScheme.primary
+                        NavigationBar(Modifier.drawWithContent {
+                            drawContent()
+                            val x = size.width * (indicator + .5f) / tabs.size
+                            val center = if (layoutDirection == LayoutDirection.Ltr) x else size.width - x
+                            drawLine(accent, Offset(center - 13.dp.toPx(), 1.dp.toPx()),
+                                Offset(center + 13.dp.toPx(), 1.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
+                        }) {
                             tabs.forEach { (route, label, glyph) ->
                                 NavigationBarItem(
                                     selected = current == route,
@@ -179,8 +199,24 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                     entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
                     onBack = ::back,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                    popTransitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    transitionSpec = {
+                        val enter = when {
+                            tabs.any { it.first == current } -> fadeIn(tween(180))
+                            current is DocumentRoute && stack.getOrNull(stack.size - 2) is DocumentRoute ->
+                                fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 24 }
+                            else -> fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 14 }
+                        }
+                        enter togetherWith fadeOut(tween(120))
+                    },
+                    popTransitionSpec = {
+                        val exit = when {
+                            current is DocumentRoute -> fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 24 }
+                            tabs.any { it.first == initialState.entries.lastOrNull()?.contentKey } ->
+                                fadeOut(tween(150))
+                            else -> fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 14 }
+                        }
+                        fadeIn(tween(160)) togetherWith exit
+                    },
                     entryProvider = entryProvider {
                         entry<CatalogRoute> {
                             CatalogScreen(model, ::open, { open(SearchRoute()) }, { open(SettingsRoute) })

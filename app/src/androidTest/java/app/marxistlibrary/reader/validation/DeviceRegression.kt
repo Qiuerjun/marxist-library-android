@@ -71,8 +71,9 @@ class DeviceRegression : Instrumentation() {
 
     override fun onStart() = runBlocking {
         val cases = mutableListOf<Pair<String, suspend () -> Unit>>(
-            "Room 1 to 3" to { migrate(1) },
-            "Room 2 to 3" to { migrate(2) },
+            "Room 1 to 4" to { migrate(1) },
+            "Room 2 to 4" to { migrate(2) },
+            "Room 3 to 4" to { migrate(3) },
             "Shared download search index" to { sharedDownload() },
             "Scoped and paged catalog search" to { scopedSearch() },
             "Wi-Fi constraint change keeps saved files" to ::wifiChange,
@@ -126,8 +127,10 @@ class DeviceRegression : Instrumentation() {
                 }
                 old.execute(exported.getJSONArray("setupQueries"))
                 old.execSQL("INSERT INTO favorites VALUES (?, ?, '', '迁移样本', ?, 123)",
-                    arrayOf(SamplePath, SamplePath, "著".repeat(520)))
-                old.execSQL("INSERT INTO mirrors VALUES ('sample', '样本镜像', 'https://example.org/')")
+                    arrayOf(SamplePath, SamplePath, "著".repeat(if (version < 3) 520 else 500)))
+                old.execSQL("INSERT INTO positions VALUES (?, ?, '序言', ?, 'p1', '原文', 2, 123)",
+                    arrayOf(SamplePath, SamplePath, "a".repeat(64)))
+                old.execSQL("INSERT INTO mirrors (id,title,base) VALUES ('sample', '样本镜像', 'https://example.org/')")
                 old.version = version
             }
             val database = Room.databaseBuilder(targetContext, LibraryDatabase::class.java, name).build()
@@ -135,6 +138,10 @@ class DeviceRegression : Instrumentation() {
                 val dao = database.library()
                 check(dao.allFavorites().single().author.length == 500)
                 check(dao.allFavorites().single().path == SamplePath)
+                val position = requireNotNull(dao.position(SamplePath))
+                check(position.progress == null && position.offset == 2 && position.anchor == "p1")
+                dao.putPosition(position.copy(progress = 37))
+                check(dao.position(SamplePath)?.progress == 37)
                 check(!dao.customMirrors().single().allowLocalNetwork)
             } finally {
                 database.close()
@@ -321,14 +328,19 @@ class DeviceRegression : Instrumentation() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val ready = CompletableDeferred<ReaderWeb>()
         val html = buildString {
-            append("""<p id="one" data-reading-anchor>起始段落末尾</p><p id="two" data-reading-anchor>第二段的开头。正文注号〖1〗。</p>
+            append("""<table><tr><td><div class="reader-source-links"><a href="https://example.org/">中文马克思主义文库</a> -&gt;
+                <a href="https://example.org/chinese/lenin/index.htm">列宁</a></div>
+                <p data-reading-anchor id="book">样本文献</p><h4>样本副标题</h4>
+                <p data-reading-anchor id="date">（1917年8—9月）<br>来源：样本</p>
+                <p data-reading-anchor id="chapter">第一版序言</p><div class="reader-source-links">附录</div>
+                <p id="one" data-reading-anchor>起始段落末尾</p><p id="two" data-reading-anchor>第二段的开头。正文注号〖1〗。</p>
                 <p id="inline" data-reading-anchor>正文中的行间注号①。</p><p>① 单独的行间说明。——编者注</p>
                 <p id="line" data-reading-anchor>第一行<br>第二行</p>
                 <p id="long" data-reading-anchor>""")
             append("这是用于语音续读的连续内容。".repeat(8_000))
             append("</p>")
             for (number in 1..320) append("""<p id="speech$number" data-reading-anchor>可朗读的第 $number 段正文。</p>""")
-            append("<h2>注释</h2><p>〖1〗 这是解释正文的第一条原注。</p><p>〖2〗 这条没有引用。</p>")
+            append("<h2>注释</h2><p>〖1〗 这是解释正文的第一条原注。</p><p>〖2〗 这条没有引用。</p></td></tr></table>")
         }
         try {
             runOnMainSync {
@@ -338,6 +350,40 @@ class DeviceRegression : Instrumentation() {
                     ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
             val view = withTimeout(15_000) { ready.await() }
+            check(javascript(view, """
+                (function () {
+                    var trail = document.querySelector('details.reader-trail');
+                    if (!trail || trail.open || trail.querySelectorAll('a').length !== 2) return false;
+                    trail.querySelector('summary').click();
+                    return trail.open && document.querySelectorAll('td > .reader-source-links').length === 1 &&
+                        document.querySelector('#book.reader-heading') &&
+                        document.querySelector('#date.reader-date[data-author="列宁"] details') &&
+                        !!document.querySelector('#chapter.reader-chapter');
+                }())
+            """) == "true")
+            check(javascript(view, """
+                (function () {
+                    var reader = window.archiveReader;
+                    reader.typography({paged:'yes', ink:'#E9E0D8', paper:'#1D1A18', scheme:'dark'}, false);
+                    reader.go({anchor:'speech200'});
+                    var rect = document.getElementById('speech200').getClientRects()[0];
+                    var visible = scrollX > 0 && rect.left >= 0 && rect.left < document.documentElement.clientWidth;
+                    reader.go({anchor:'long', offset:50000});
+                    var anchor = reader.position(), page = scrollX;
+                    reader.go({anchor:'one'});
+                    reader.go(anchor);
+                    var restored = page > 0 && scrollX === page && anchor.offset > 0 && anchor.progress > 0;
+                    reader.typography({paged:'no'}, true);
+                    return visible && restored && scrollX === 0 && scrollY > 0;
+                }())
+            """.trimIndent()) == "true")
+            withTimeout(3_000) {
+                while (javascript(view, """
+                    ['book', 'one'].every(function (id) {
+                        return getComputedStyle(document.getElementById(id)).color === 'rgb(233, 224, 216)';
+                    })
+                """.trimIndent()) != "true") delay(80)
+            }
             check(javascript(view, """window.archiveReader.go({anchor:"line",quote:"第一行 第二行"})""") == "true")
             check(javascript(view, """
                 (function () {
@@ -398,9 +444,11 @@ class DeviceRegression : Instrumentation() {
         val format = if (epub) PageFormat.EPUB else PageFormat.ARTICLE
         val digest = if (epub) digest(ref.path) else app.archive.files.putBody(html)
         val file = app.archive.files.document(format, digest)
+        val previousPaging = app.settings.values.first().paged
         val now = System.currentTimeMillis()
         var activity: Activity? = null
         try {
+            app.settings.paged(true)
             if (epub) {
                 file.parentFile?.mkdirs()
                 ZipOutputStream(file.outputStream()).use { zip ->
@@ -417,10 +465,56 @@ class DeviceRegression : Instrumentation() {
                 .setType("text/plain").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(Intent.EXTRA_TEXT, ref.original))
             val first = awaitReader(activity)
             checkReaderToolbar()
+            withTimeout(5_000) {
+                while (javascript(first, "document.documentElement.hasAttribute('data-paged')") != "true") delay(100)
+            }
+            delay(400)
+            val pageCheck = javascript(first, """
+                (function () {
+                    var r = window.archiveReader;
+                    r.go({anchor:'p35'});
+                    var target = document.getElementById('p35').getClientRects()[0];
+                    var p = r.position();
+                    if (scrollX > 0 && target.left >= 0 && target.left < document.documentElement.clientWidth &&
+                        p.progress > 0 && p.progress < 100) return true;
+                    return [scrollX, target.left, innerWidth, innerHeight, document.documentElement.scrollWidth,
+                        document.body.offsetHeight, getComputedStyle(document.body).columnWidth, p.progress];
+                }())
+            """.trimIndent())
+            check(pageCheck == "true") { "Paged layout failed (scroll, target, viewport, document, column, progress) $pageCheck" }
+            val area = Rect()
+            runOnMainSync { check(first.getGlobalVisibleRect(area)) }
+            check(javascript(first, "window.archiveReader.go({})") == "true")
+            val y = area.centerY()
+            val swipe = "input swipe ${area.right - area.width() / 5} $y ${area.left + area.width() / 5} $y 260"
+            ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(swipe)).use { it.readBytes() }
+            delay(650)
+            val distance = javascript(first, "scrollX / document.documentElement.clientWidth")
+            check(distance.toDouble() in 0.98..1.02) { "One swipe moved $distance pages" }
+            app.settings.paged(false)
+            withTimeout(5_000) {
+                while (javascript(first, "document.documentElement.hasAttribute('data-paged')") != "false") delay(100)
+            }
+            check(javascript(first, "window.archiveReader.go({anchor:'entry'})") == "true")
+            delay(350)
+            val bounds = Rect()
+            runOnMainSync { check(first.getGlobalVisibleRect(bounds)) }
+            fun tapCenter() {
+                val command = uiAutomation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}")
+                ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+            }
+            tapCenter()
+            withTimeout(5_000) {
+                while (accessible(uiAutomation.rootInActiveWindow, "阅读操作") != null) delay(100)
+            }
+            delay(300)
+            tapCenter()
+            checkReaderToolbar()
             check(javascript(first, "window.archiveReader.go({anchor:'p35'})") == "true")
             withTimeout(8_000) {
                 while (app.library.mostRecent(ref.path)?.anchor != branch + "p35") delay(80)
             }
+            check((app.library.mostRecent(ref.path)?.progress ?: 0) in 1..99)
             val monitor = addMonitor(MainActivity::class.java.name, null, false)
             try {
                 runOnMainSync { activity?.recreate() }
@@ -431,12 +525,32 @@ class DeviceRegression : Instrumentation() {
                 check(javascript(reader, "window.archiveReader.position().anchor") == "\"p35\"") {
                     "Recreated reader returned to the initial link instead of the latest paragraph"
                 }
+                app.settings.paged(true)
+                withTimeout(5_000) {
+                    while (javascript(reader, "document.documentElement.hasAttribute('data-paged')") != "true") delay(100)
+                }
+                delay(500)
+                val before = JSONObject(javascript(reader, "window.archiveReader.position()"))
+                check(before.getInt("progress") in 1..99)
+                // The bottom navigation returns during the exit animation and changes the column height.
+                ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand("input keyevent 4")).use { it.readBytes() }
+                withTimeout(5_000) {
+                    var attached = true
+                    while (attached) {
+                        delay(100)
+                        runOnMainSync { attached = reader.isAttachedToWindow }
+                    }
+                }
+                val saved = checkNotNull(app.library.mostRecent(ref.path))
+                check(saved.anchor == branch + before.getString("anchor") && saved.offset == before.getInt("offset") &&
+                    saved.progress == before.getInt("progress")) { "Leaving the reader changed the saved page" }
             } finally {
                 removeMonitor(monitor)
             }
         } finally {
             runOnMainSync { activity?.finish() }
             waitForIdleSync()
+            app.settings.paged(previousPaging)
             dao.removePage(ref.path, digest)
             app.library.removePosition(ref.path)
             file.delete()

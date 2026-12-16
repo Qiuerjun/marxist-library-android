@@ -1,6 +1,13 @@
 package app.marxistlibrary.reader.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material3.Switch
+import app.marxistlibrary.reader.catalog.PageFormat
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,6 +57,8 @@ fun SearchScreen(
     initialCollection: String = "", initialTitle: String = "", back: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    var format by rememberSaveable { mutableStateOf<PageFormat?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var body by rememberSaveable { mutableStateOf(false) }
     var author by rememberSaveable { mutableStateOf("") }
@@ -61,21 +70,27 @@ fun SearchScreen(
     val indexVersion by model.settings.indexVersion.collectAsStateWithLifecycle(initialValue = 0)
     val revision = if (body) indexVersion else 0
     val coverage = if (body) indexedCount else catalogCount
-    var page by rememberSaveable(query, body, author, collection) { mutableIntStateOf(0) }
+    val kind = if (body) null else format
+    fun submit() {
+        focus.clearFocus()
+        val text = query
+        model.action { model.settings.rememberSearch(text) }
+    }
+    var page by rememberSaveable(query, body, author, collection, kind) { mutableIntStateOf(0) }
     val readerPage = if (body) page else 0
     val needsTerm = remember(body, query) {
         body && query.isNotBlank() && model.app.chinese.run { matchQuery(fold(query)).isBlank() }
     }
     val active = if (body) query.isNotBlank() && !needsTerm
-        else query.isNotBlank() || author.isNotEmpty() || collection.isNotEmpty()
+        else query.isNotBlank() || author.isNotEmpty() || collection.isNotEmpty() || kind != null
     var entries by remember { mutableStateOf(emptyList<CatalogEntry>()) }
     var paragraphs by remember { mutableStateOf(emptyList<ParagraphMatch>()) }
-    var working by remember(query, body, author, collection, coverage, revision, readerPage) { mutableStateOf(active) }
-    var failure by remember(query, body, author, collection, coverage, revision, readerPage) { mutableStateOf(false) }
+    var working by remember(query, body, author, collection, kind, coverage, revision, readerPage) { mutableStateOf(active) }
+    var failure by remember(query, body, author, collection, kind, coverage, revision, readerPage) { mutableStateOf(false) }
     // A short loading list would clamp the restored result position before Room returns.
-    val scroll = rememberSaveable(query, body, author, collection, page, saver = LazyListState.Saver) { LazyListState() }
+    val scroll = rememberSaveable(query, body, author, collection, kind, page, saver = LazyListState.Saver) { LazyListState() }
     val loadingScroll = remember(query, body, author, collection, page) { LazyListState() }
-    LaunchedEffect(query, body, author, collection, coverage, revision, readerPage) {
+    LaunchedEffect(query, body, author, collection, kind, coverage, revision, readerPage) {
         failure = false
         if (active) {
             working = true
@@ -85,7 +100,7 @@ fun SearchScreen(
                     paragraphs = model.archive.findParagraphs(query, author, collection, ResultsPerPage + 1, readerPage * ResultsPerPage)
                     if (paragraphs.isEmpty() && readerPage > 0) page = 0
                 } else {
-                    entries = model.archive.findCatalog(query, author, collection)
+                    entries = model.archive.findCatalog(query, author, collection, format = kind)
                     page = page.coerceAtMost(entries.lastIndex.coerceAtLeast(0) / ResultsPerPage)
                 }
             } catch (cancelled: CancellationException) {
@@ -104,7 +119,9 @@ fun SearchScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 5.dp)) {
             item("query") {
                 OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
-                    label = { Text("作者、作品或关键字") }, leadingIcon = { GlyphIcon(Glyph.FIND) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
+                    shape = RoundedCornerShape(12.dp), label = { Text("作者、作品或关键字") }, leadingIcon = { GlyphIcon(Glyph.FIND) },
                     trailingIcon = { if (query.isNotBlank()) IconAction(Glyph.CLOSE, "清空搜索") { query = "" } }, singleLine = true)
                 Row(Modifier.padding(vertical = 4.dp).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -124,12 +141,18 @@ fun SearchScreen(
                     FilterChip(selected = collection.isNotEmpty(), onClick = { filter = "collection" },
                         label = { Text(collectionTitle.ifBlank { "按文集" }, maxLines = 1) })
                 }
+                if (!body) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PageFormat.entries.forEach { type ->
+                        FilterChip(format == type, { format = if (format == type) null else type }, { Text(type.label) })
+                    }
+                }
                 Text(if (body) "全库已有 $indexedCount 篇离线正文索引" else "全库已收录 $catalogCount 条书目",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             when {
                 needsTerm -> item { MessagePanel("请输入至少两个连续汉字或一个完整单词", "单个汉字可在阅读器内查找") }
-                !active -> item { MessagePanel("搜索中文文献", if (body) "搜索已下载的 HTML 正文，输入至少两个汉字" else "输入作品名、作者，或选择文集") }
+                !active && body -> item { MessagePanel("搜索离线正文", "输入至少两个连续汉字或一个完整单词") }
+                !active -> item { SearchSuggestions(model, open) { query = it } }
                 working -> item { LoadingPanel(if (body) "正在搜索离线正文" else "正在搜索文库目录") }
                 failure -> item { MessagePanel("搜索暂时无法完成", "可修改关键词或搜索范围后重试") }
                 body && paragraphs.isEmpty() -> item { MessagePanel("未找到正文结果", "可调整关键词或筛选范围") }
@@ -137,12 +160,14 @@ fun SearchScreen(
                 body -> items(paragraphs.take(ResultsPerPage), key = { it.id }) { paragraph ->
                     val title = paragraph.title?.takeIf(String::isNotBlank) ?: paragraph.path.substringAfterLast('/')
                     EntryRow(title, paragraph.text.take(150), Glyph.FIND) {
+                        submit()
                         open(DocumentRoute(paragraph.path, paragraph.anchor, title = title,
                             quote = paragraph.text.take(75), digest = paragraph.digest))
                     }
                 }
                 else -> items(entries.asSequence().drop(page * ResultsPerPage).take(ResultsPerPage).toList(), key = { it.key }) { entry ->
                     EntryRow(entry.title, listOf(entry.author, entry.category).filter(String::isNotBlank).joinToString(" · ")) {
+                        submit()
                         open(entry.route())
                     }
                 }
@@ -162,6 +187,41 @@ fun SearchScreen(
             collectionTitle = title
         }
         filter = ""
+    }
+}
+
+@Composable
+private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit, search: (String) -> Unit) {
+    val recent by model.library.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val seeds = remember(model) { model.archive.seedEntries() }
+    val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("本机搜索历史", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        if (history.second.isNotEmpty()) TextButton(onClick = { model.action { model.settings.clearSearches() } }) { Text("清空") }
+        Switch(history.first, { enabled -> model.action { model.settings.keepSearches(enabled) } })
+    }
+    Text("只保存最近 10 条提交或打开结果的搜索，关闭即清空。", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (history.first) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        history.second.forEach { term -> AssistChip(onClick = { search(term) }, label = { Text(term.take(18)) }) }
+    }
+    SectionTitle("按作者搜索")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        seeds.filter { it.category == "作者" }.take(6).forEach { entry ->
+            AssistChip(onClick = { search(entry.title) }, label = { Text(entry.title) })
+        }
+    }
+    if (recent.isNotEmpty()) {
+        SectionTitle("最近阅读")
+        recent.take(3).forEach { position ->
+            val info = rememberResumeInfo(model, position)
+            EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) }
+        }
+    } else {
+        SectionTitle("经典文献")
+        seeds.filter { it.category == "推荐" }.take(4).forEach { entry ->
+            EntryRow(entry.title, entry.author) { open(entry.route()) }
+        }
     }
 }
 

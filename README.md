@@ -10,6 +10,8 @@
 
 [功能与使用](#功能与使用) · [构建与安装](#构建与安装) · [技术栈](#技术栈) · [项目架构](#项目架构) · [目录结构](#目录结构) · [测试与贡献](#测试与贡献) · [内容来源与许可](#内容来源与许可) · [免责声明](#免责声明)
 
+接手项目时，从贡献约定和维护流程开始。版本变更和已验证的设备覆盖分别见更新日志和验收报告。 [贡献约定](AGENTS.md) · [开发维护](开发文档.md#接手项目) · [更新日志](CHANGELOG.md) · [验收报告](测试报告.md)
+
 ## 功能与使用
 
 | 功能 | 支持内容 |
@@ -27,8 +29,11 @@
 2. 在「设置 → 内容来源」检测镜像。响应时间取中文首页，达到 2.5 秒时显示「响应较慢」。自动模式优先主站，超时或缺页时会尝试其他来源。在文献页的「内容来源与刷新」可以查看实际来源、从指定镜像获取或切回已有离线副本。
 3. 在文集页下载全部或所选章节，也可在大附件加载时转入后台下载。在「书架 → 下载」查看进度或打开已保存的章节。变更「仅 Wi-Fi 下载」会重新调度排队任务。
 4. PDF 的「阅读设置」可切换排列方式和翻页动画。增强模式渲染异常时，可重试或切换到「基础阅读」，两种模式共用页码。在带目录的 PDF 里可直接跳转，也可以点击底部页码输入目标页。
-5. 在「设置 → 备份与导出」导出 JSON 书架备份。导入会合并收藏、书签及其高亮与批注、阅读进度，同一条记录保留较新的内容。下载文件和偏好另存于应用本地，书架备份的范围限于阅读记录。
+5. 在「设置 → 备份与导出」用系统文件选择器导出明文 JSON 书架备份。导入会合并收藏、书签及其高亮与批注、阅读进度，同一条记录保留较新的内容。下载文件和偏好另存于应用本地，书架备份的范围限于阅读记录。
 6. 在「设置 → 关于」可离线查看项目许可证和免责声明，也可打开项目主页及文库站方条款。
+7. 轻点 HTML 或 EPUB 正文中间可切换阅读工具。打开「排版」可分别启用「点按两侧翻屏」和「上滑隐藏工具栏」。两项默认关闭。续读卡片显示当前篇章的阅读百分比。排版可切换连续滚动与横向分页，选择内置的[霞鹜文楷精简版](https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530)（[OFL 许可](app/src/main/assets/fonts/OFL.txt)），或启用沉浸阅读信息。
+8. 「书架 → 收藏」和「最近阅读」可通过顶栏图标切换封面或列表。封面视图只加载本地已有图片，缺图时显示文字封面。
+9. 首页新增经典和最近阅读入口，部分作者使用[矢量侧影](design/portraits/README.md)。搜索页的本机搜索历史默认关闭，开启后最多保留十条。关闭时清除已保存的关键词。
 7. 在「设置 → 关于 → 检查应用更新」查看 GitHub 最新正式发布。有新版时，可下载后由 Android 确认安装，也可打开 GitHub 发布页。
 
 ## 构建与安装
@@ -51,31 +56,22 @@
 
 调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，包名为 `app.marxistlibrary.reader.debug`，可以和包名为 `app.marxistlibrary.reader` 的正式版并存。连接启用了 USB 调试的设备或启动模拟器后，也可用 `adb install -r app/build/outputs/apk/debug/app-debug.apk` 安装。
 
-正式构建使用 `:app:assembleRelease` 生成 APK、`:app:bundleRelease` 生成 AAB。Release 启用了 R8 代码优化和资源压缩，分发前需使用自己的发布密钥签名。 [Release 构建配置](app/build.gradle.kts)
+`:app:assembleRelease` 生成启用 R8 和资源压缩的未签名 APK。验证正式更新时，使用维护者以现有发布密钥签好的 APK。 [Release 构建配置](app/build.gradle.kts) · [正式发行版](https://github.com/Qiuerjun/marxist-library-android/releases)
 
 ### 运行设备回归测试
 
-连接已解锁的测试设备或使用隔离模拟器，通过 `adb devices` 查看序列号。设备回归覆盖旧数据库迁移、离线检索分页、Wi-Fi 任务重排、镜像副本、EPUB 目录、HTML 重建续读、脚注、跨段高亮和基础 PDF。旧版 WebView 还会验证 PDF 自动回退及页内位置保存。
+准备 Python 3、ADB 和独立测试设备或模拟器，通过 `adb devices` 查看序列号。设备回归覆盖旧数据库迁移、离线检索分页、Wi-Fi 任务重排、镜像副本、EPUB 目录、HTML 重建续读、脚注、跨段高亮和基础 PDF。旧版 WebView 还会验证 PDF 自动回退及页内位置保存。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 python tools/device-regression.py --serial emulator-5554
 ```
 
-用实际设备序列号替换示例值。PDF 网页入口也可单独执行 `node tools/check-pdf-bootstrap.mjs`。
+用实际设备序列号替换示例值。ADB 未加入 PATH 时，用 `--adb` 指定 SDK 中的可执行文件。PDF 网页入口也可单独执行 `node tools/check-pdf-bootstrap.mjs`。
 
 ### 通过 GitHub 发布应用更新
 
-发布前核验构建依赖和内置 PDF.js。Gradle 根据仓库中的 SHA-256 清单校验依赖，审计脚本检查实际解析的依赖版本和 APK 内的 PDF.js 文件。
-
-```shell
-./gradlew --no-build-cache :app:testDebugUnitTest :app:lintDebug :app:assembleRelease :app:releaseDependencyReport
-python tools/check-release-dependencies.py --apk app/build/outputs/apk/release/app-release-unsigned.apk
-```
-
-在 GitHub 草稿中核对标签指向的提交并上传签名后的 APK。启用不可变发行后，发布会固定该版本的标签和附件。
-
-在 GitHub 新建正式 Release，标签使用与 `versionName` 对应的版本号，例如 `v1.1.6`。上传签名后的通用 APK，推荐命名为 `MarxistLibrary-1.1.6.apk`。只有一个 APK 时也可使用其他文件名。后续 APK 使用同一发布密钥签名，`versionCode` 随更新递增。 [项目发布页](https://github.com/Qiuerjun/marxist-library-android/releases)
+维护者从发布提交构建 APK，核验依赖和 PDF.js，使用现有发布密钥签名并做覆盖安装验证。在 GitHub Release 草稿中为同一提交创建 `v<versionName>` 标签，上传 `MarxistLibrary-<versionName>.apk`，核对后发布。不可变发行会在发布时固定标签及附件。 [构建、签名和发布流程](开发文档.md#构建与发布)
 
 应用手动检查最新正式 Release。下载后校验大小、包名、版本和签名，有 GitHub SHA-256 时也会核验摘要。首次通过客户端安装时，Android 可能要求允许此应用安装，返回后由用户确认安装。发布页可在下载或安装不可用时打开。
 
@@ -91,7 +87,7 @@ python tools/check-release-dependencies.py --apk app/build/outputs/apk/release/a
 | 阅读器 | AndroidX WebKit、PDF.js 6.5.438、Android `PdfRenderer` | 在本地 WebView 排版正文和渲染增强 PDF，提供原生基础 PDF 阅读。 |
 | 后台任务 | WorkManager、Android `JobScheduler` | 后台下载、重试与站方 RSS 刷新，调度符合条件的用户发起大文件下载。 |
 | 备份与导出 | kotlinx.serialization、系统文件选择器 | 读写 JSON 书架备份，保存 Markdown 笔记。 |
-| 测试与检查 | JUnit 4、Android Lint | 运行 JVM 单元测试与静态检查。 |
+| 测试与检查 | JUnit 4、Android Lint、ADB | 运行 JVM 单元测试、静态检查，以及隔离的设备回归。 |
 
 依赖版本以 Gradle 版本目录为准。PDF.js 及其中文字符映射、字体和解码资源随应用打包。 [依赖版本目录](gradle/libs.versions.toml) · [PDF.js 打包说明](app/src/main/assets/pdf/vendor/VERSION.txt)
 
@@ -127,6 +123,7 @@ flowchart TB
 │   ├── build.gradle.kts                            # 应用的 SDK、依赖及调试和发布构建配置
 │   ├── schemas/                                    # Room 导出的数据库结构快照
 │   └── src/                                        # 应用与测试的源码目录
+│       ├── androidTest/                            # 安装在测试设备上的回归用例
 │       ├── main/                                   # 应用主程序和打包资源
 │       │   ├── AndroidManifest.xml                 # 声明应用组件、权限和应用属性
 │       │   ├── java/app/marxistlibrary/reader/     # 应用 Kotlin 源码的根包
@@ -165,6 +162,8 @@ flowchart TB
 ├── gradle/                                         # Gradle Wrapper 与集中依赖配置
 │   ├── libs.versions.toml                          # 集中声明 Gradle 插件和依赖版本
 │   └── wrapper/                                    # Wrapper 程序与 Gradle 发行版配置
+├── tools/                                          # 设备回归、PDF 入口和发布依赖检查
+├── AGENTS.md                                       # 接手项目与贡献约定
 ├── build.gradle.kts                                # 声明项目共用的 Gradle 插件
 ├── gradle.properties                               # Gradle JVM、并行构建与缓存设置
 ├── gradlew                                         # macOS / Linux 的 Gradle Wrapper 脚本
@@ -208,13 +207,13 @@ flowchart TB
 | [`download/`](app/src/main/java/app/marxistlibrary/reader/download/) | 后台任务启动、网络约束、进度、重试与移除。 |
 | [`library/`](app/src/main/java/app/marxistlibrary/reader/library/) · [`settings/`](app/src/main/java/app/marxistlibrary/reader/settings/) | 阅读记录、书架备份和偏好存取。 |
 | [`update/`](app/src/main/java/app/marxistlibrary/reader/update/) | GitHub 正式发布查询、下载校验与 Android 安装入口。 |
-| [`app/schemas/`](app/schemas/) · [`app/src/test/`](app/src/test/) | Room 导出的结构快照和 JVM 单元测试。 |
+| [`app/schemas/`](app/schemas/) · [`app/src/test/`](app/src/test/) · [`app/src/androidTest/`](app/src/androidTest/) | Room 结构快照、JVM 测试和设备回归。 |
 
 ## 测试与贡献
 
 `testDebugUnitTest` 覆盖链接归一化、正文与脚注解析、镜像状态、中文检索词、附件续传、PDF 文件区间读取和 GitHub 更新检查。`lintDebug` 运行 Android 静态检查。结果分别位于 `app/build/reports/tests/testDebugUnitTest/index.html` 和 `app/build/reports/lint-results-debug.html`。 [测试源码](app/src/test/)
 
-当前开发版的验收覆盖 Android 11 的旧版 WebView、历史数据库迁移、共享下载索引、EPUB 搜索和 PDF 翻页。报告也保留了 Android 17 上对《资本论》《共产党宣言》《毛泽东选集》和《列宁全集》等文献的测试记录。 [验收报告](测试报告.md)
+1.2.0 的验收覆盖 Android 11 的旧版 WebView、历史数据库迁移、共享下载索引、EPUB 搜索和 PDF 翻页。报告也保留了 Android 17 上对《资本论》《共产党宣言》《毛泽东选集》和《列宁全集》等文献的测试记录。 [验收报告](测试报告.md)
 
 欢迎提交 Issue 或 Pull Request。反馈阅读问题时请附上原文链接、章节或页码、App 版本、Android 版本和复现步骤。PDF 问题可补充系统 WebView 版本以及所用的增强或基础模式。镜像或下载问题可补充所选来源、检测状态及网络类型。
 

@@ -83,7 +83,8 @@ data class ReadingPosition(
     val anchor: String,
     val quote: String,
     val offset: Int,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val progress: Int? = null
 )
 
 @Serializable
@@ -300,8 +301,12 @@ interface LibraryDao {
         Bookmark::class, CustomMirror::class, UpdateEntry::class, DownloadTask::class,
         DownloadItem::class, Paragraph::class, ParagraphIndex::class
     ],
-    version = 3,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3, spec = LimitLegacyAuthors::class)]
+    version = 4,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2),
+        AutoMigration(from = 2, to = 3, spec = LimitLegacyAuthors::class),
+        AutoMigration(from = 3, to = 4)
+    ]
 )
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,7 +64,7 @@ import java.io.IOException
 
 enum class Glyph {
     BOOK, SHELF, FIND, SETTINGS, BACK, NEXT, DOWNLOAD, MARK, MORE, TOC, TYPE, NOTES, REFRESH, LINK, SPEAK, CLOSE,
-    CHECK, CLOCK, WARNING, OFFLINE
+    CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED
 }
 
 @Composable
@@ -86,6 +87,23 @@ fun GlyphIcon(
         }
         fun dot(x: Int, y: Int) = drawCircle(color, 1.15f * unit, Offset(unit * x, unit * y))
         when (glyph) {
+            Glyph.THEME -> {
+                drawCircle(color, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
+                drawArc(color, -90f, 180f, true, Offset(3.5f * unit, 3.5f * unit), Size(17 * unit, 17 * unit))
+            }
+            Glyph.SAVED -> drawPath(Path().apply {
+                moveTo(6 * unit, 3 * unit)
+                lineTo(18 * unit, 3 * unit)
+                lineTo(18 * unit, 21 * unit)
+                lineTo(12 * unit, 16 * unit)
+                lineTo(6 * unit, 21 * unit)
+                close()
+            }, color)
+            Glyph.GRID -> {
+                for (x in listOf(3, 14)) for (y in listOf(3, 14)) {
+                    outline(x to y, x + 7 to y, x + 7 to y + 7, x to y + 7, x to y)
+                }
+            }
             Glyph.BOOK -> {
                 outline(12 to 6, 7 to 3, 3 to 4, 3 to 18, 7 to 17, 12 to 20, 17 to 17, 21 to 18, 21 to 4, 17 to 3, 12 to 6, 12 to 20)
                 line(6, 8, 9, 9); line(15, 9, 18, 8)
@@ -171,7 +189,7 @@ fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -
 @Composable
 fun SectionTitle(title: String, actionLabel: String? = null, action: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         if (actionLabel != null) TextButton(onClick = action) { Text(actionLabel) }
     }
 }
@@ -209,11 +227,15 @@ fun EntryRow(
 }
 
 @Composable
-fun sourceCover(archive: Archive, path: String, page: OpenPage? = null): ImageBitmap? =
-    produceState<ImageBitmap?>(null, archive, path, page?.details?.cover, page?.digest) {
+fun sourceCover(archive: Archive, path: String, page: OpenPage? = null, cachedOnly: Boolean = false): ImageBitmap? =
+    produceState<ImageBitmap?>(null, archive, path, page?.details?.cover, page?.digest, cachedOnly) {
         value = null
         val file = try {
-            if (page == null) archive.coverFile(path) else archive.coverFile(page)
+            when {
+                cachedOnly -> archive.cachedCover(path)
+                page != null -> archive.coverFile(page)
+                else -> archive.coverFile(path)
+            }
         } catch (_: IOException) {
             null
         } ?: return@produceState
@@ -250,7 +272,7 @@ fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = fals
             // This decorative spine repeats the scalable title beside it. Keep its lettering above the rules.
             val density = LocalDensity.current
             Text(title, Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 13.dp, end = 8.dp),
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif,
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif, lineBreak = LineBreak.Heading,
                     fontSize = with(density) { 16.dp.toSp() }, lineHeight = with(density) { 20.dp.toSp() }),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }

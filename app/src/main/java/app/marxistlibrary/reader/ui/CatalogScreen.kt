@@ -2,7 +2,8 @@ package app.marxistlibrary.reader.ui
 
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import app.marxistlibrary.reader.catalog.isSiteInformation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,11 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import app.marxistlibrary.reader.R
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,23 +58,32 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal fun browseEntries(catalog: List<CatalogEntry>, group: String, seeds: List<CatalogEntry>): List<CatalogEntry> {
+    val category = if (group == "经典") "推荐" else group
+    val entries = catalog.filter {
+        val actual = if (it.category == "作者" && it.title.isSiteInformation()) "专题" else it.category
+        actual == category
+    }
+    if (group != "作者") return entries
+    val order = seeds.filter { it.category == "作者" }.associate { it.path to it.rank }
+    return entries.sortedBy { order[it.path] ?: Int.MAX_VALUE }
+}
+
 @Composable
 fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: () -> Unit, settings: () -> Unit) {
     val entries by model.catalog.collectAsStateWithLifecycle(initialValue = emptyList())
     val updates by model.updates.collectAsStateWithLifecycle(initialValue = emptyList())
     val history by model.library.history.collectAsStateWithLifecycle(initialValue = emptyList())
     val preferences by model.preferences.collectAsStateWithLifecycle()
-    val sources by model.mirrors.sources.collectAsStateWithLifecycle(initialValue = emptyList())
     val startup = remember(model) { model.archive.seedEntries() }
     val catalog = entries.ifEmpty { startup }
-    val groups = listOf("作者", "全集", "专题", "词典")
+    val groups = listOf("作者", "经典", "最近", "全集", "专题", "词典")
     var group by rememberSaveable { mutableStateOf(groups.first()) }
     val synchronization = remember { MutableStateFlow<ArchiveProgress?>(null) }
     val progress by synchronization.collectAsStateWithLifecycle()
-    val title = sources.find { it.id == preferences.fixedSource }?.title?.substringBefore(" · ") ?: "自动选源"
     val recent = history.firstOrNull()
     val recommendation = catalog.firstOrNull { it.category == "推荐" }
-    val shown = catalog.filter { it.category == group }
+    val shown = remember(catalog, group, startup) { browseEntries(catalog, group, startup) }
     ReportDrawnWhen { catalog.isNotEmpty() }
 
     fun refresh() {
@@ -107,7 +123,7 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
                 item("browse") {
                     Surface(
                         onClick = search, modifier = Modifier.fillMaxWidth().heightIn(min = 55.dp),
-                        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -126,30 +142,50 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
                 }
                 item("categories") {
                     SectionTitle("浏览文库", if (progress == null) "同步目录" else "同步中", ::refresh)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                        groups.forEach { label -> FilterChip(selected = group == label, onClick = { group = label }, label = { Text(label) }) }
-                        Spacer(Modifier.width(4.dp))
-                        AssistChip(onClick = settings, label = { Text(title) })
-                    }
+                    LibraryTabs(groups, group) { group = it }
                     progress?.takeUnless { it.stage == ArchiveStage.UPDATES }?.let { ArchiveLoadingPanel(it) }
                 }
-                items(shown.chunked(columns)) { row ->
+                if (group == "最近") {
+                    if (history.isEmpty()) item { MessagePanel("还没有阅读记录", "打开文献后可以在这里继续阅读") }
+                    items(history.take(8), key = { "recent-" + it.edition }) { position ->
+                        val info = rememberResumeInfo(model, position)
+                        EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) }
+                    }
+                }
+                if (group == "经典") {
+                    items(shown, key = { "classic-" + it.key }) { entry ->
+                        EntryRow(entry.title, entry.author) { open(entry.route()) }
+                    }
+                } else items(shown.chunked(columns)) { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { entry ->
                             Surface(
                                 onClick = { open(entry.route()) },
-                                modifier = Modifier.weight(1f).heightIn(min = 70.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                shape = RoundedCornerShape(14.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 62.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(8.dp)
                             ) {
-                                Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Surface(shape = RoundedCornerShape(9.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                        Text(entry.title.take(1), Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Row(Modifier.padding(horizontal = 7.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val portrait = when (entry.path) {
+                                        "/chinese/marx/index.htm" -> R.drawable.portrait_marx
+                                        "/chinese/engels/index.htm" -> R.drawable.portrait_engels
+                                        "/chinese/lenin/index.htm" -> R.drawable.portrait_lenin
+                                        "/chinese/maozedong/index.htm" -> R.drawable.portrait_mao
+                                        "/chinese/rosa-luxemburg/index.htm" -> R.drawable.portrait_luxemburg
+                                        else -> null
                                     }
-                                    Text(entry.title, style = MaterialTheme.typography.titleMedium,
+                                    if (portrait != null) {
+                                        Image(painterResource(portrait), null, Modifier.size(38.dp).clip(CircleShape),
+                                            contentScale = ContentScale.Crop)
+                                    } else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+                                        Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                                            Text(entry.title.take(1), color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                        }
+                                    }
+                                    Text(entry.title, style = if (entry.title.length > 4)
+                                        MaterialTheme.typography.titleSmall.copy(fontWeight = MaterialTheme.typography.titleMedium.fontWeight)
+                                    else MaterialTheme.typography.titleMedium,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -181,11 +217,12 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
 private fun Featured(
     model: LibraryModel, position: ReadingPosition?, recommendation: CatalogEntry?, coverStyle: CoverStyle, onOpen: () -> Unit
 ) {
-    val title = position?.title ?: recommendation?.title.orEmpty()
+    val info = position?.let { rememberResumeInfo(model, it) }
+    val title = info?.title ?: recommendation?.title.orEmpty()
     val cover = if (coverStyle == CoverStyle.SOURCE_IMAGE) {
-        sourceCover(model.archive, position?.path ?: recommendation?.path.orEmpty())
+        sourceCover(model.archive, info?.coverPath ?: recommendation?.path.orEmpty())
     } else null
-    Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
+    Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.primaryContainer) {
         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BookCover(title, Modifier.size(85.dp, 108.dp), cover = cover)
@@ -194,13 +231,45 @@ private fun Featured(
                     color = MaterialTheme.colorScheme.primary)
                 Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimaryContainer,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
-                val descriptor = if (position != null) position.quote.take(50) else recommendation?.author.orEmpty()
-                if (descriptor.isNotBlank()) Text(descriptor, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                val descriptor = info?.detail ?: recommendation?.author.orEmpty()
+                if (descriptor.isNotBlank()) Text(if (info?.chapter == true) descriptor.replaceFirst(" · ", "\n") else descriptor, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                position?.progress?.let { percent ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f))
+                        Text("${if (info?.chapter == true || position.path.endsWith(".epub", true)) "本章" else "本篇"} $percent%",
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
             GlyphIcon(Glyph.NEXT, size = 20.dp, color = MaterialTheme.colorScheme.primary)
         }
     }
+}
+
+@Composable
+internal fun rememberResumeInfo(model: LibraryModel, position: ReadingPosition): ResumeInfo =
+    key(position.edition, position.path) {
+        val resolved by produceState(resumeInfo(position, null, null), position) {
+            val entry = model.archive.entry(position.path)
+            val parent = model.archive.bookParent(position.path, position.edition)
+            value = resumeInfo(position, entry, parent)
+        }
+        resolved
+    }
+
+internal data class ResumeInfo(val title: String, val detail: String, val coverPath: String, val chapter: Boolean)
+
+internal fun resumeInfo(position: ReadingPosition, entry: CatalogEntry?, parent: CatalogEntry?): ResumeInfo {
+    // Direct links may only carry a chapter path. Never substitute an author or a topic for the book.
+    val book = parent?.takeIf { it.title.isNotBlank() && it.category !in listOf("作者", "专题", "词典", "全集") &&
+        (it.path == position.edition || it.category == "推荐" || it.category == "作品") }
+    val title = book?.title ?: position.title
+    val author = entry?.author.orEmpty().ifBlank { book?.author.orEmpty() }
+    val chapter = book != null && position.title != title
+    val detail = listOf(author, if (chapter) position.title else position.quote.take(50))
+        .filter { it.isNotBlank() && it != title }.distinct().joinToString(" · ")
+    return ResumeInfo(title, detail, book?.path ?: position.path, chapter)
 }
 
 internal fun CatalogEntry.route() = DocumentRoute(path, anchor, title = title)

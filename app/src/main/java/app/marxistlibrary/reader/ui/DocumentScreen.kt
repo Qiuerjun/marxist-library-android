@@ -29,6 +29,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.scale
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -349,7 +353,12 @@ private fun DirectoryPage(
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
-                TextButton(onClick = toggleFavorite) { Text(if (favorite) "取消收藏" else "收藏") }
+                val size by animateFloatAsState(if (favorite) 1.12f else 1f, tween(180))
+                val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(180))
+                TextButton(onClick = toggleFavorite) {
+                    Box(Modifier.scale(size)) { GlyphIcon(if (favorite) Glyph.SAVED else Glyph.MARK, size = 18.dp, color = tint) }
+                    Text(if (favorite) "取消收藏" else "收藏", Modifier.padding(start = 5.dp))
+                }
                 if (page.file != null) TextButton(onClick = readPage) { Text("阅读本页") }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {

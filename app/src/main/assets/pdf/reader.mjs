@@ -395,7 +395,30 @@ element("password-form").addEventListener("submit", event => {
 element("password-dialog").addEventListener("cancel", event => { event.preventDefault(); cancelPassword(); });
 element("cancel-password").addEventListener("click", cancelPassword);
 
+// Offset the viewer, not PDF.js's page boxes or the selectable text layer.
+let dragOffset = 0;
+let rebound = null;
 connectGestures(surface, {
+    drag(dx) {
+        if (motion() !== "SLIDE") return;
+        rebound?.cancel();
+        activeAnimation?.cancel();
+        const limit = Math.min(110, surface.clientWidth * .28);
+        const atEdge = dx > 0 ? viewer.currentPageNumber === 1 : viewer.currentPageNumber === publication.numPages;
+        dragOffset = Math.sign(dx) * limit * (1 - Math.exp(-Math.abs(dx) / limit)) * (atEdge ? .35 : 1);
+        pages.style.transform = "translateX(" + dragOffset + "px)";
+    },
+    release(turn) {
+        if (!dragOffset) return;
+        const destination = viewer.currentPageNumber + Math.sign(-dragOffset);
+        const willTurn = turn && destination > 0 && destination <= publication.numPages;
+        const from = pages.style.transform;
+        pages.style.transform = "";
+        dragOffset = 0;
+        if (!willTurn && motion() === "SLIDE") {
+            rebound = pages.animate([{ transform: from }, { transform: "none" }], { duration: 160, easing: "ease-out" });
+        }
+    },
     step: count => go(viewer.currentPageNumber + count, true),
     canTurn: () => ready && surface.dataset.swipe === "true",
     edgeTap: () => options.edges,

@@ -92,7 +92,7 @@ internal fun LibraryBackup.checkForRestore(now: Long): LibraryBackup {
     }) { "备份含格式无效或过长的书签记录" }
     require(positions.all {
         ref(it.path, it.anchor) != null && ref(it.edition, "") != null && text(it.title) &&
-            it.offset >= 0 && it.quote.length <= 500 && sha(it.digest)
+            it.offset >= 0 && it.quote.length <= 500 && sha(it.digest) && (it.progress == null || it.progress in 0..100)
     }) { "备份含格式无效或过长的阅读进度" }
     require(favorites.all { it.updatedAt in 1..deadline } && bookmarks.all { it.updatedAt in 1..deadline } &&
         positions.all { it.updatedAt in 1..deadline }) { "备份含无效或超前的记录时间" }

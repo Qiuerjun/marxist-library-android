@@ -1,3 +1,9 @@
+@font-face {
+    font-family: WenKai;
+    src: url("wenkai.ttf") format("truetype");
+    font-display: swap;
+}
+
 :root {
     --paper: #FBF8F2;
     --ink: #28231E;
@@ -16,8 +22,12 @@
 
 html {
     background: var(--paper);
-    color: var(--ink);
     scroll-padding-top: 16px;
+}
+
+/* Older WebViews can reset inherited text to black when color-scheme changes. */
+body, table {
+    color: var(--ink);
 }
 
 body {
@@ -56,6 +66,11 @@ p[data-reader-prose] {
     text-indent: var(--first-indent);
 }
 
+p[data-reader-prose]:not([align]) {
+    text-align: justify;
+    text-justify: inter-character;
+}
+
 .reader-source-indent {
     display: none;
 }
@@ -63,6 +78,110 @@ p[data-reader-prose] {
 a {
     color: var(--accent);
     text-underline-offset: .18em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    html[data-ready] { transition: background-color .25s; }
+    html[data-ready] body, html[data-ready] table { transition: color .25s; }
+}
+
+html[data-paged] {
+    overflow: hidden;
+    scroll-padding-top: 0;
+}
+
+html[data-paged] body {
+    --inset: max(var(--margin), (100vw - var(--measure)) / 2);
+    max-width: none;
+    width: 100vw;
+    height: 100vh;
+    padding: 10px var(--inset);
+    column-width: calc(100vw - 2 * var(--inset));
+    column-gap: calc(2 * var(--inset));
+    column-fill: auto;
+    touch-action: pan-y;
+}
+
+/* Count the outer margin in the scrollable width of the final column. */
+html[data-paged] body::after {
+    content: "";
+    display: block;
+    width: calc(100% + var(--inset));
+    height: 0;
+}
+
+html[data-paged] img {
+    max-height: calc(100vh - 22px);
+    object-fit: contain;
+}
+
+html[data-paged] table:not([data-reader-layout-table]), html[data-paged] pre { touch-action: auto; }
+
+h1, h2, h3, .reader-chapter, .reader-heading {
+    text-align: center;
+    text-indent: 0;
+    break-after: avoid;
+    font-family: var(--face);
+}
+
+.reader-heading {
+    display: block;
+    margin: 1em 0 .5em;
+    font-size: 1.45em;
+    font-weight: bold;
+}
+
+.reader-chapter {
+    display: block;
+    margin: 1.3em 0 .85em;
+    font-size: 1.2em;
+    color: var(--accent);
+}
+
+.reader-date, .reader-subtitle {
+    display: block;
+    text-align: center;
+    text-indent: 0;
+    margin: .45em 0;
+    line-height: 1.5;
+}
+
+.reader-subtitle { font-size: 1em; font-weight: normal; }
+.reader-date { font-size: .86em; }
+.reader-date[data-author]::before { content: attr(data-author); display: block; margin: .65em 0 .25em; }
+.reader-date summary { cursor: pointer; list-style: none; }
+.reader-date summary::-webkit-details-marker { display: none; }
+.reader-date summary::after { content: "  ·  出处"; color: var(--accent); font-size: .87em; }
+.reader-chapter::before { content: ""; display: block; width: 3em; margin: 0 auto .85em; border-top: 1px solid var(--rule); }
+.reader-trail:not([open]) + hr { display: none; }
+.reader-edition { font-size: .82em; }
+.reader-edition summary { cursor: pointer; color: var(--accent); }
+.reader-edition p { text-indent: 0; }
+
+.reader-note, [role="doc-footnote"], [role="doc-endnote"] {
+    font-size: .9em;
+    line-height: 1.65;
+    padding: .42em .7em;
+    border-inline-start: 2px solid var(--accent);
+    text-indent: 0;
+}
+
+.reader-editor { background: color-mix(in srgb, var(--rule) 32%, transparent); }
+.reader-author { border-inline-start-style: dotted; }
+
+.reader-trail {
+    margin-bottom: .7em;
+    color: var(--accent);
+}
+
+.reader-trail summary {
+    font-size: .8em;
+    padding: .4em 0;
+    cursor: pointer;
+}
+
+.reader-trail + hr {
+    margin: .6em 0 1em;
 }
 
 .reader-source-links {
@@ -103,6 +222,10 @@ blockquote {
     border-inline-start: 2px solid var(--rule);
     margin: 1.2em 0;
     padding-inline: .85em;
+    font-size: .96em;
+    line-height: 1.8;
+    hanging-punctuation: first allow-end;
+    text-wrap: pretty;
 }
 
 table {
@@ -127,6 +250,12 @@ table[data-reader-layout-table] > tbody > tr > td {
     margin: 0;
     padding: 0;
     border: 0;
+    overflow: visible;
+}
+
+html[data-paged] table:not([data-reader-layout-table]) {
+    max-height: calc(100vh - 24px);
+    overflow: auto;
 }
 
 pre {

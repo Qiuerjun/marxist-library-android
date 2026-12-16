@@ -1,6 +1,26 @@
 package app.marxistlibrary.reader.reader
 
 import android.net.Uri
+import android.app.Activity
+import android.os.BatteryManager
+import android.text.format.DateFormat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.Role
+import app.marxistlibrary.reader.ui.GlyphIcon
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -86,6 +106,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+private fun ReaderTool(modifier: Modifier, glyph: Glyph, label: String, enabled: Boolean = true, action: () -> Unit) {
+    val color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
+    Column(modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
+        .heightIn(min = 48.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        GlyphIcon(glyph, size = 20.dp, color = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+    }
+}
 
 @Composable
 fun ArticleScreen(
@@ -204,6 +235,26 @@ fun TextReader(
     var sheet by rememberSaveable { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
     var immersive by rememberSaveable { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    var marked by remember(route) { mutableStateOf(false) }
+    LaunchedEffect(marked) {
+        if (marked) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            delay(900)
+            marked = false
+        }
+    }
+    DisposableEffect(immersive, context) {
+        val window = (context as? Activity)?.window
+        val bars = if (immersive && window != null) WindowCompat.getInsetsController(window, window.decorView) else null
+        val previousBehavior = bars?.systemBarsBehavior
+        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            bars?.show(WindowInsetsCompat.Type.systemBars())
+            if (previousBehavior != null) bars.systemBarsBehavior = previousBehavior
+        }
+    }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var match by remember { mutableStateOf(0 to 0) }
@@ -213,6 +264,7 @@ fun TextReader(
     var footnote by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderFootnote?>(null) }
     var location by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderLocation?>(null) }
     var leaving by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
+    var returning by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
     var speaker by remember(route, page.digest, anchorPrefix) { mutableStateOf<Speech?>(null) }
     val activeSection = contents.indexOfFirst { it.id == location?.section }
     val activeChapter = if (anchorPrefix.isEmpty()) {
@@ -228,8 +280,8 @@ fun TextReader(
     val currentLabel = contents.getOrNull(activeSection)?.title ?: siblings.getOrNull(activeChapter)?.title
         ?: if (contents.isEmpty()) "正文" else "正文开头"
 
-    fun record(anchor: TextAnchor, at: Long = System.currentTimeMillis()) =
-        ReadingPosition(route.edition, route.path, title, page.digest, anchorPrefix + anchor.id, anchor.quote, anchor.offset, at)
+    fun record(anchor: TextAnchor, at: Long = System.currentTimeMillis(), progress: Int? = location?.progress) =
+        ReadingPosition(route.edition, route.path, title, page.digest, anchorPrefix + anchor.id, anchor.quote, anchor.offset, at, progress)
 
     fun mark(selection: ReaderSelection?, withNote: Boolean) {
         if (selection == null) model.notice("先长按选取正文")
@@ -249,13 +301,13 @@ fun TextReader(
         }
         leaving = true
         val at = System.currentTimeMillis()
-        web.capture { anchor ->
-            val savedAnchor = anchor ?: lastAnchor
+        web.readLocation { current ->
+            val savedAnchor = current?.anchor ?: lastAnchor
             readingScope.launch {
                 try {
                     savedAnchor?.let {
                         lastAnchor = it
-                        model.library.save(record(it, at))
+                        model.library.save(record(it, at, current?.progress ?: location?.progress))
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -269,6 +321,11 @@ fun TextReader(
         }
     }
 
+    fun returnToLibrary() = capture {
+        returning = true
+        back()
+    }
+
     fun jump(heading: Heading) {
         val web = browser ?: return
         web.go(TextAnchor(heading.id)) { found ->
@@ -277,24 +334,27 @@ fun TextReader(
     }
     BackHandler {
         when {
+            immersive -> immersive = false
             location?.atFootnote == true -> browser?.returnFromFootnote()
             searching -> searching = false
-            immersive -> immersive = false
-            else -> capture(back)
+            else -> returnToLibrary()
         }
     }
     val currentCapture by rememberUpdatedState(browser)
     DisposableEffect(lifecycle, route, page.digest, anchorPrefix) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) returning = false
             if (event == Lifecycle.Event.ON_PAUSE) {
+                speaker?.pause()
+                // Navigation may resize the outgoing WebView after we saved its last visible line.
+                if (returning || leaving) return@LifecycleEventObserver
                 val at = System.currentTimeMillis()
-                currentCapture?.capture { anchor ->
-                    (anchor ?: lastAnchor)?.let {
+                currentCapture?.readLocation { current ->
+                    (current?.anchor ?: lastAnchor)?.let {
                         lastAnchor = it
-                        model.action { model.library.save(record(it, at)) }
+                        model.action { model.library.save(record(it, at, current?.progress ?: location?.progress)) }
                     }
                 }
-                speaker?.pause()
             }
         }
         lifecycle.lifecycle.addObserver(observer)
@@ -307,8 +367,8 @@ fun TextReader(
     LaunchedEffect(browser, localMarks) { browser?.updateMarks(localMarks) }
     LaunchedEffect(browser, reloadImages) { if (reloadImages) browser?.retryImages() }
     val settledAnchor = location?.anchor
-    LaunchedEffect(route, page.digest, anchorPrefix, settledAnchor) {
-        if (settledAnchor != null) {
+    LaunchedEffect(route, page.digest, anchorPrefix, settledAnchor, location?.progress, returning) {
+        if (settledAnchor != null && !returning) {
             val position = record(settledAnchor)
             delay(450)
             model.library.save(position)
@@ -325,36 +385,46 @@ fun TextReader(
         }
     }
 
-    Column(Modifier.fillMaxSize().then(if (immersive) Modifier.statusBarsPadding() else Modifier)) {
-        if (!immersive) Toolbar(title, back = { capture(back) }) {
-            IconAction(Glyph.MARK, "添加书签") {
-                browser?.capture { anchor ->
-                    if (anchor != null) model.action {
-                        model.library.addMark(record(anchor))
-                        model.notice("已添加书签")
+    Column(Modifier.fillMaxSize().then(if (immersive) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding())) {
+        AnimatedVisibility(!immersive, modifier = Modifier.zIndex(1f),
+            enter = expandVertically(tween(180), expandFrom = Alignment.Top),
+            exit = shrinkVertically(tween(150), shrinkTowards = Alignment.Top)) {
+            Toolbar(title, back = ::returnToLibrary) {
+                val scale by animateFloatAsState(if (marked) 1.1f else 1f, tween(160))
+                IconButton(onClick = {
+                    browser?.capture { anchor ->
+                        if (anchor != null) model.action {
+                            model.library.addMark(record(anchor))
+                            marked = true
+                            model.notice("已添加书签")
+                        }
                     }
+                }, modifier = Modifier.scale(scale)) {
+                    GlyphIcon(if (marked) Glyph.SAVED else Glyph.MARK, "添加书签",
+                        color = if (marked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-            }
-            IconAction(Glyph.MORE, "阅读操作") { expanded = true }
-            DropdownMenu(expanded, { expanded = false }) {
-                if (searchBook != null) {
-                    DropdownMenuItem(text = { Text("全书查找") }, onClick = {
-                        expanded = false
-                        capture(searchBook)
-                    })
-                }
-                listOf<Pair<String, () -> Unit>>(
-                    (if (saved) "取消收藏" else "收藏文献") to favorite,
-                    "内容来源与刷新" to { capture(chooseSource) },
-                    (if (page.downloaded) "管理离线下载" else "离线下载") to download,
-                    "篇内查找" to { searching = !searching },
-                    "高亮选中文字" to { browser?.selection { mark(it, false) } },
-                    "为选中文字添加笔记" to { browser?.selection { mark(it, true) } },
-                    "沉浸阅读" to { immersive = true },
-                    "分享原文链接" to { shareText(context, page.ref.original, "分享文献") },
-                    "打开原网页" to { capture(openOriginal) }
-                ).forEach { (label, action) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { expanded = false; action() })
+                IconAction(Glyph.MORE, "阅读操作") { expanded = true }
+                DropdownMenu(expanded, { expanded = false }) {
+                    if (searchBook != null) {
+                        DropdownMenuItem(text = { Text("全书查找") }, onClick = {
+                            expanded = false
+                            capture(searchBook)
+                        })
+                    }
+                    listOf<Pair<String, () -> Unit>>(
+                        (if (saved) "取消收藏" else "收藏文献") to favorite,
+                        "文献信息" to { sheet = "information" },
+                        "内容来源与刷新" to { capture(chooseSource) },
+                        (if (page.downloaded) "管理离线下载" else "离线下载") to download,
+                        "篇内查找" to { searching = !searching },
+                        "高亮选中文字" to { browser?.selection { mark(it, false) } },
+                        "为选中文字添加笔记" to { browser?.selection { mark(it, true) } },
+                        "沉浸阅读" to { searching = false; immersive = true },
+                        "分享原文链接" to { shareText(context, page.ref.original, "分享文献") },
+                        "打开原网页" to { capture(openOriginal) }
+                    ).forEach { (label, action) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { expanded = false; action() })
+                    }
                 }
             }
         }
@@ -412,7 +482,12 @@ fun TextReader(
                                     if (sheet == "contents") sheet = ""
                                     rendererFailed = true
                                 },
-                                onFind = { index, count -> match = index to count }
+                                onFind = { index, count -> match = index to count },
+                                onToggleTools = { hideOnly ->
+                                    if (!searching && !leaving && sheet.isEmpty() && footnote == null) {
+                                        immersive = hideOnly || !immersive
+                                    }
+                                }
                             )
                         },
                         modifier = Modifier.weight(1f).fillMaxSize().clipToBounds(),
@@ -425,40 +500,91 @@ fun TextReader(
             }
         }
         val readingLocation = location
-        if (!immersive && readingLocation != null) {
-            LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth())
-        } else HorizontalDivider()
+        if (immersive && preferences.showStatus) {
+            val status by produceState("", context) {
+                val clock = DateFormat.getTimeFormat(context)
+                val battery = context.getSystemService(BatteryManager::class.java)
+                while (isActive) {
+                    val charge = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    value = clock.format(java.util.Date()) + (charge?.takeIf { it in 0..100 }?.let { "    电量 $it%" } ?: "")
+                    delay(30_000)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.bodySmall) }
+            }
+        }
         if (readingLocation?.atFootnote == true) {
             TextButton(onClick = { browser?.returnFromFootnote() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text("返回注号")
             }
         }
-        if (immersive) {
-            TextButton(onClick = { immersive = false }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("显示阅读工具") }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(currentLabel, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.labelMedium) }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 7.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconAction(Glyph.BACK, "上一章", previous != null) { previous?.let { capture(it) } }
-                TextButton(onClick = { sheet = "contents" }, enabled = browser != null) { Text("目录") }
-                TextButton(onClick = { sheet = "appearance" }) { Text("排版") }
-                TextButton(onClick = {
-                    if (speaker == null) speaker = Speech(context, { browser?.go(TextAnchor(it)) }) { cursor, deliver ->
-                        browser?.spoken(cursor, deliver) ?: deliver(null)
+        AnimatedVisibility(!immersive, enter = expandVertically(tween(180)), exit = shrinkVertically(tween(150))) {
+            Column {
+                if (readingLocation != null) {
+                    LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                } else HorizontalDivider()
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(currentLabel, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.labelMedium) }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ReaderTool(Modifier.weight(1f), Glyph.TOC, "目录", browser != null) { sheet = "contents" }
+                    ReaderTool(Modifier.weight(1f), Glyph.TYPE, "排版") { sheet = "appearance" }
+                    ReaderTool(Modifier.weight(1f), Glyph.THEME, "主题") { sheet = "theme" }
+                    ReaderTool(Modifier.weight(1f), Glyph.SPEAK, "朗读") {
+                        if (speaker == null) speaker = Speech(context, { browser?.go(TextAnchor(it)) }) { cursor, deliver ->
+                            browser?.spoken(cursor, deliver) ?: deliver(null)
+                        }
+                        sheet = "speech"
                     }
-                    sheet = "speech"
-                }) { Text("朗读") }
-                IconAction(Glyph.NEXT, "下一章", next != null) { next?.let { capture(it) } }
+                    ReaderTool(Modifier.weight(1f), Glyph.MORE, "更多") { sheet = "more" }
+                }
             }
         }
     }
     if (sheet.isNotEmpty()) ModalBottomSheet(onDismissRequest = { sheet = "" }) {
         when (sheet) {
+            "more", "information", "theme" -> Column(Modifier.verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                when (sheet) {
+                    "theme" -> {
+                        SectionTitle("阅读主题")
+                        AppearanceOptions(model, preferences)
+                    }
+                    "information" -> {
+                        SectionTitle("文献信息")
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(page.title, style = MaterialTheme.typography.titleLarge)
+                                listOf(page.details.attribution, page.details.rights, page.ref.original)
+                                    .filter(String::isNotBlank).forEach { Text(it) }
+                            }
+                        }
+                        TextButton(onClick = { sheet = ""; capture(openOriginal) }) { Text("打开原网页") }
+                    }
+                    else -> {
+                        SectionTitle("阅读操作")
+                        if (previous != null || next != null) Row {
+                            TextButton(enabled = previous != null, onClick = { sheet = ""; previous?.let { capture(it) } }) { Text("上一章") }
+                            TextButton(enabled = next != null, onClick = { sheet = ""; next?.let { capture(it) } }) { Text("下一章") }
+                        }
+                        EntryRow(if (saved) "取消收藏" else "收藏文献", icon = if (saved) Glyph.SAVED else Glyph.MARK) { favorite() }
+                        EntryRow("篇内查找", icon = Glyph.FIND) { sheet = ""; searching = true }
+                        EntryRow("文献信息", icon = Glyph.NOTES) { sheet = "information" }
+                        EntryRow(if (page.downloaded) "管理离线下载" else "离线下载", icon = Glyph.DOWNLOAD) { sheet = ""; download() }
+                        EntryRow("沉浸阅读", "轻点正文中央可恢复工具栏", Glyph.BOOK) {
+                            sheet = ""
+                            searching = false
+                            immersive = true
+                        }
+                    }
+                }
+            }
             "contents" -> ReaderContents(visibleHeadings, siblings, visibleSection, activeChapter,
                 PaddingValues(start = 19.dp, end = 19.dp, bottom = 30.dp), ::jump) { chapter ->
                 sheet = ""
@@ -466,12 +592,14 @@ fun TextReader(
             }
             "appearance" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 28.dp)) {
                 SectionTitle("阅读排版")
-                AppearanceOptions(preferences.appearance) { model.action { model.settings.appearance(it) } }
+                Text("轻点正文中间可隐藏或显示工具栏，返回键也可退出沉浸阅读。",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AppearanceOptions(model, preferences)
                 TypographyOptions(model, preferences)
             }
             else -> speaker?.let { voice ->
                 val state = voice.state
-                Column(Modifier.padding(start = 22.dp, end = 22.dp, bottom = 28.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 28.dp)) {
                     SectionTitle("系统朗读")
                     Text(state.problem.ifBlank {
                         if (!state.ready) "正在准备中文语音" else if (state.localVoice) "中文语音可离线使用" else "当前系统语音需要联网"

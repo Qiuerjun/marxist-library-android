@@ -10,6 +10,7 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -20,6 +21,7 @@ import androidx.core.text.htmlEncode
 import androidx.webkit.WebViewAssetLoader
 import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.settings.ReadingSettings
+import app.marxistlibrary.reader.settings.ReaderFont
 import app.marxistlibrary.reader.ui.ReaderColors
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,7 +58,8 @@ class ReaderWeb(
     private val onSelection: (ReaderSelection, Boolean) -> Unit,
     private val onReady: (ReaderWeb) -> Unit,
     private val onRendererGone: (ReaderWeb) -> Unit,
-    private val onFind: (Int, Int) -> Unit
+    private val onFind: (Int, Int) -> Unit,
+    private val onToggleTools: (hideOnly: Boolean) -> Unit = {}
 ) : WebView(context) {
     private var positionQueued = false
     private val readScroll = Runnable { reportPosition() }
@@ -69,6 +72,8 @@ class ReaderWeb(
     private val template = document(title, html)
 
     init {
+        // A wrap-content WebView can size 100vh to the whole article instead of the visible page.
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         settings.javaScriptEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
@@ -83,6 +88,7 @@ class ReaderWeb(
             .addPathHandler("/reader/") { path ->
                 when (path) {
                     "index.html" -> WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(template))
+                    "wenkai.ttf" -> WebResourceResponse("font/ttf", null, context.assets.open("fonts/LXGWWenKaiLite-Regular.ttf"))
                     "layout.css" -> WebResourceResponse("text/css", "UTF-8", context.assets.open("reader.css"))
                     "notes.js" -> WebResourceResponse("application/javascript", "UTF-8", context.assets.open("reader-notes.js"))
                     "layout.js" -> WebResourceResponse("application/javascript", "UTF-8", context.assets.open("reader-layout.js"))
@@ -101,6 +107,9 @@ class ReaderWeb(
                 if (!request.isForMainFrame) return true
                 if (uri.scheme == "https" && uri.encodedAuthority == Host) {
                     if (uri.path == "/reader/index.html") return false
+                    if (request.hasGesture() && uri.path == "/reader/tools" && ready) {
+                        onToggleTools(uri.query == "hide")
+                    }
                     val segments = uri.pathSegments
                     if (request.hasGesture() && segments.size == 3 && segments[0] == "reader" && segments[1] == "note") {
                         segments[2].toIntOrNull()?.takeIf { it in 0 until 3000 }?.let(::previewFootnote)
@@ -147,7 +156,7 @@ class ReaderWeb(
         }
     }
 
-    private fun readLocation(deliver: (ReaderLocation?) -> Unit) {
+    fun readLocation(deliver: (ReaderLocation?) -> Unit) {
         script("position()") { raw ->
             deliver(parseObject(raw)?.let {
                 ReaderLocation(TextAnchor.from(it), it.optInt("progress").coerceIn(0, 100),
@@ -213,7 +222,13 @@ class ReaderWeb(
             .put("first-indent", if (preferences.firstLineIndent) "2em" else "0em")
             .put("measure", "${preferences.readingWidth.columns}em")
             .put("scheme", if (colors.dark) "dark" else "light")
-            .put("face", if (preferences.serif) "'Noto Serif CJK SC','Noto Serif SC',serif" else "sans-serif")
+            .put("paged", if (preferences.paged) "yes" else "no")
+            .put("face", when (preferences.font) {
+                ReaderFont.SANS -> "sans-serif"
+                ReaderFont.SERIF -> "'Noto Serif CJK SC','Noto Serif SC',serif"
+                ReaderFont.KAI -> "WenKai,serif"
+            })
+        script("gestures(${preferences.tapEdges},${preferences.autoHideTools})")
         script("typography($variables,$keepPosition)") { if (keepPosition) reportPosition() }
     }
 
@@ -310,8 +325,8 @@ class ReaderWeb(
         private fun document(title: String, html: String): ByteArray = """
             <!doctype html><html lang="zh-CN"><head>
             <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+            <meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
             <title>${title.htmlEncode()}</title>
             <link rel="stylesheet" href="/reader/layout.css">
             </head><body>$html<script src="/reader/notes.js"></script>

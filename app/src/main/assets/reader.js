@@ -8,6 +8,51 @@
     var sections = [];
     var sectionJump = null;
     var readingEdge = 24;
+    var paged = false;
+    var lastPageAnchor = null;
+    var pendingFont = null;
+
+    // Android WebView may report innerWidth as several columns while it computes the minimum zoom.
+    // The CSS column stride is exactly 100vw, independent of that zoom estimate.
+    function viewportWidth() {
+        return Math.max(1, document.documentElement.clientWidth);
+    }
+
+    function pageX() {
+        return Math.round(window.scrollX / viewportWidth());
+    }
+
+    function showPage(number, animate) {
+        var last = Math.max(0, Math.round(document.documentElement.scrollWidth / viewportWidth()) - 1);
+        var page = Math.min(last, Math.max(0, number));
+        var smooth = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({left: page * viewportWidth(), top: 0, behavior: smooth ? 'smooth' : 'auto'});
+    }
+
+    function showRect(rect) {
+        showPage(Math.floor((window.scrollX + rect.left + 1) / viewportWidth()), false);
+    }
+
+    function reveal(node) {
+        var panel = node.closest('details');
+        if (panel) panel.open = true;
+        if (paged) showRect(node.getClientRects()[0] || node.getBoundingClientRect());
+        else node.scrollIntoView({block: 'start', inline: 'nearest', behavior: 'auto'});
+    }
+
+    // Reflow of columns changes page numbers, but the first visible text stays the same.
+    var resizing = 0;
+    window.addEventListener('resize', function () {
+        if (!paged) return;
+        clearTimeout(resizing);
+        resizing = setTimeout(function () {
+            resizing = 0;
+            if (!paged) return;
+            if (noteReturn) jumpToFootnote(noteReturn.index);
+            else if (lastPageAnchor) scrollToAnchor(lastPageAnchor);
+            else showPage(pageX(), false);
+        }, 90);
+    });
 
     function normalized(text) {
         return text.replace(/\s+/g, ' ').trim();
@@ -18,12 +63,16 @@
     }
 
     function currentBlock() {
-        var edge = Math.min(readingEdge, window.innerHeight / 5);
-        var hit = document.elementFromPoint(window.innerWidth / 2, edge);
+        var edge = Math.min(readingEdge, document.documentElement.clientHeight / 5);
+        var hit = document.elementFromPoint(viewportWidth() / 2, edge);
         var block = hit && hit.closest('[data-reading-anchor]');
         if (block) return block;
         return blocks.find(function (item) {
-            return item.getBoundingClientRect().bottom > edge;
+            if (!item.getClientRects().length) return false;
+            if (!paged) return item.getBoundingClientRect().bottom > edge;
+            return Array.prototype.some.call(item.getClientRects(), function (rect) {
+                return rect.right > 0 && rect.left < viewportWidth() && rect.bottom > 0;
+            });
         }) || blocks[blocks.length - 1];
     }
 
@@ -39,8 +88,14 @@
         var block = currentBlock();
         if (!block) return {anchor: '', quote: '', offset: 0};
         var bounds = block.getBoundingClientRect();
-        var y = Math.max(1, Math.min(readingEdge, window.innerHeight - 1, bounds.bottom - 1));
-        var probe = bounds.top < 0 && document.caretRangeFromPoint
+        if (paged) {
+            var fragmentRect = Array.prototype.find.call(block.getClientRects(), function (rect) {
+                return rect.left >= 0 && rect.left < viewportWidth();
+            });
+            if (fragmentRect) bounds = fragmentRect;
+        }
+        var y = Math.max(1, Math.min(readingEdge, document.documentElement.clientHeight - 1, bounds.bottom - 1));
+        var probe = (bounds.top < 0 || paged && block.getBoundingClientRect().left < 0) && document.caretRangeFromPoint
             ? document.caretRangeFromPoint(bounds.left + 2, y) : null;
         var offset = probe ? offsetInside(block, probe.startContainer, probe.startOffset) : 0;
         return {anchor: block.id, quote: normalized(block.textContent).slice(0, 90), offset: offset};
@@ -92,17 +147,19 @@
     function scrollToAnchor(location) {
         sectionJump = null;
         if (!location.anchor && !location.quote) {
+            lastPageAnchor = null;
             window.scrollTo(0, 0);
             return true;
         }
         var block = target(location);
         if (!block) return false;
         var destination = landing(block);
-        destination.scrollIntoView({block: 'start', inline: 'nearest', behavior: 'auto'});
+        reveal(destination);
+        if (paged) lastPageAnchor = location;
         var left = location.offset || 0;
         if (!left) {
             var section = sections.find(function (item) { return item.id === location.anchor || item.node === destination; });
-            if (section && !location.quote) sectionJump = {section: section, y: window.scrollY};
+            if (section && !location.quote) sectionJump = {section: section, y: paged ? window.scrollX : window.scrollY};
             return true;
         }
         var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -116,7 +173,8 @@
                 range.setStart(node, start);
                 range.setEnd(node, end);
                 var character = range.getBoundingClientRect();
-                if (character.height) window.scrollBy(0, character.top - 5);
+                if (paged) showRect(character);
+                else if (character.height) window.scrollBy(0, character.top - 5);
                 break;
             }
             left -= characters.length;
@@ -125,23 +183,28 @@
     }
 
     function snapshot() {
-        var y = window.scrollY;
+        var y = paged ? window.scrollX : window.scrollY;
         if (sectionJump && Math.abs(y - sectionJump.y) > 1) sectionJump = null;
         var section = sectionJump && sectionJump.section;
         var anchor = section ? {anchor: section.id, quote: '', offset: 0} : locate();
         if (!section) {
             for (var index = sections.length - 1; index >= 0; index--) {
-                if (sections[index].node.getBoundingClientRect().top > readingEdge) continue;
+                var rect = sections[index].node.getBoundingClientRect();
+                if (paged ? rect.left >= viewportWidth() : rect.top > readingEdge) continue;
                 section = sections[index];
                 break;
             }
         }
-        return {anchor: anchor, section: section ? section.id : '', y: y, width: window.innerWidth,
-            height: document.documentElement.scrollHeight, viewport: window.innerHeight};
+        return {anchor: anchor, section: section ? section.id : '', y: y, width: viewportWidth(),
+            height: paged ? document.documentElement.scrollWidth : document.documentElement.scrollHeight,
+            viewport: paged ? viewportWidth() : document.documentElement.clientHeight, paged: paged};
     }
 
     function readPosition() {
         var place = noteReturn || snapshot();
+        // A fallback font can fit the requested line on the preceding page.
+        // Keep the requested offset until the real font has laid out the columns.
+        if (paged && !noteReturn && !resizing && !pendingFont) lastPageAnchor = place.anchor;
         var max = Math.max(0, place.height - place.viewport);
         var progress = max === 0 || place.y >= max - 1 ? 100 : Math.floor(100 * place.y / max);
         return Object.assign({}, place.anchor, {section: place.section, progress: progress, atFootnote: noteReturn !== null});
@@ -152,7 +215,7 @@
         if (!target) return false;
         if (!noteReturn) noteReturn = snapshot();
         noteReturn.index = index;
-        target.scrollIntoView({block: 'start', behavior: 'auto'});
+        reveal(target);
         return true;
     }
 
@@ -160,7 +223,7 @@
         if (!noteReturn) return false;
         var place = noteReturn;
         noteReturn = null;
-        if (place.width === window.innerWidth && place.height === document.documentElement.scrollHeight) {
+        if (!paged && !place.paged && place.width === viewportWidth() && place.height === document.documentElement.scrollHeight) {
             window.scrollTo(0, place.y);
             return true;
         }
@@ -282,12 +345,61 @@
             if (illustrationsReady) retryImage(image);
         });
         image.addEventListener('load', function () {
+            if (paged && lastPageAnchor && !noteReturn) { scrollToAnchor(lastPageAnchor); return; }
             if (!sectionJump || noteReturn || Math.abs(window.scrollY - sectionJump.y) > 1) return;
             sectionJump.section.node.scrollIntoView({block: 'start', inline: 'nearest'});
             sectionJump.y = window.scrollY;
         });
     });
+    // A tap that ends an existing selection must not also dismiss the reader tools.
+    var interactive = 'a[href], button, input, select, textarea, summary, details, img, mark, [role=button]';
+    var tapEdges = false;
+    var autoHide = false;
+    var plainTouch = null;
+    document.addEventListener('touchstart', function (event) {
+        pendingFont = null;
+        var point = event.touches[0];
+        plainTouch = event.touches.length === 1 && window.getSelection().isCollapsed &&
+            !event.target.closest(interactive)
+            ? {x: point.clientX, y: point.clientY, top: window.scrollY, page: paged ? pageX() : 0, time: Date.now()} : null;
+    }, {passive: true});
+    document.addEventListener('touchcancel', function () { plainTouch = null; });
+    document.addEventListener('contextmenu', function () { plainTouch = null; });
+    document.addEventListener('touchend', function (event) {
+        if (!plainTouch || !event.isTrusted) return;
+        var point = event.changedTouches[0];
+        var distance = plainTouch.y - point.clientY;
+        var horizontal = point.clientX - plainTouch.x;
+        if (paged && Math.abs(horizontal) > 42 && Math.abs(horizontal) > Math.abs(distance) * 1.45 &&
+            !event.target.closest('table:not([data-reader-layout-table]), pre') && window.getSelection().isCollapsed) {
+            showPage(plainTouch.page + (horizontal < 0 ? 1 : -1), true);
+        }
+        if (!paged && autoHide && distance > 64 && distance > Math.abs(point.clientX - plainTouch.x) &&
+            window.scrollY > plainTouch.top + 20 && window.getSelection().isCollapsed) {
+            window.location.href = '/reader/tools?hide';
+        }
+        if (Math.abs(distance) > 10 || Math.abs(point.clientX - plainTouch.x) > 10) plainTouch = null;
+    }, {passive: true});
     document.addEventListener('click', function (event) {
+        var tap = plainTouch;
+        plainTouch = null;
+        if (tap && Date.now() - tap.time < 500 && event.isTrusted && !event.defaultPrevented && event.detail === 1 &&
+            window.getSelection().isCollapsed &&
+            !event.target.closest(interactive)) {
+            if (event.clientX > viewportWidth() * .25 && event.clientX < viewportWidth() * .75) {
+                window.location.href = '/reader/tools';
+            } else if (tapEdges) {
+                if (paged) {
+                    showPage(pageX() + (event.clientX < viewportWidth() / 2 ? -1 : 1), true);
+                    return;
+                }
+                var line = parseFloat(getComputedStyle(document.body).lineHeight) || 32;
+                var step = Math.max(line, document.documentElement.clientHeight - line);
+                window.scrollBy({top: event.clientX < viewportWidth() / 2 ? -step : step,
+                    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+            }
+            return;
+        }
         var link = event.target.closest('a[href^="#"]');
         if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey) return;
         if (noteReturn) {
@@ -304,6 +416,10 @@
 
     window.archiveReader = {
         position: readPosition,
+        gestures: function (edges, hide) {
+            tapEdges = edges;
+            autoHide = hide;
+        },
         contents: setContents,
         go: function (location) {
             noteReturn = null;
@@ -325,10 +441,25 @@
                 return root.getPropertyValue('--' + name) !== String(values[name]);
             });
             var reflow = changes.some(function (name) {
-                return ['size', 'spacing', 'margin', 'face', 'paragraph-gap', 'first-indent', 'measure'].indexOf(name) !== -1;
+                return ['size', 'spacing', 'margin', 'face', 'paragraph-gap', 'first-indent', 'measure', 'paged'].indexOf(name) !== -1;
             });
             var place = keepPosition && reflow && !noteReturn ? snapshot().anchor : null;
             changes.forEach(function (name) { root.setProperty('--' + name, values[name]); });
+            document.documentElement.setAttribute('data-ready', '');
+            paged = root.getPropertyValue('--paged') === 'yes';
+            if (paged) document.documentElement.setAttribute('data-paged', '');
+            else document.documentElement.removeAttribute('data-paged');
+            if (reflow) pendingFont = null;
+            if (document.fonts && values.face === 'WenKai,serif' && reflow) {
+                var loading = pendingFont = document.fonts.load('18px WenKai');
+                loading.then(function () {
+                    if (pendingFont !== loading) return;
+                    pendingFont = null;
+                    if (noteReturn) jumpToFootnote(noteReturn.index);
+                    else if (paged && lastPageAnchor) scrollToAnchor(lastPageAnchor);
+                    else if (place) scrollToAnchor(place);
+                }, function () { if (pendingFont === loading) pendingFont = null; });
+            }
             if (noteReturn && reflow) {
                 noteReturn.width = 0;
                 jumpToFootnote(noteReturn.index);

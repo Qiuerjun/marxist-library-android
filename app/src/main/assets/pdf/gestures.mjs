@@ -1,11 +1,12 @@
 // Leave native long-press selection and zoomed-page panning on the document surface.
-export function connectGestures(surface, { step, canTurn, edgeTap, zoom, scale }) {
+export function connectGestures(surface, { step, canTurn, edgeTap, zoom, scale, drag, release }) {
     let start = null;
     let pinch = null;
     let frame = 0;
     let moved = null;
 
     surface.addEventListener("touchstart", event => {
+        release(false);
         if (event.touches.length === 2) {
             event.preventDefault();
             start = null;
@@ -21,6 +22,13 @@ export function connectGestures(surface, { step, canTurn, edgeTap, zoom, scale }
     }, { passive: false });
 
     surface.addEventListener("touchmove", event => {
+        if (start && event.touches.length === 1 && canTurn() && window.getSelection()?.isCollapsed) {
+            const dx = event.touches[0].clientX - start.x;
+            const dy = event.touches[0].clientY - start.y;
+            if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.5) drag(dx);
+            else release(false);
+            return;
+        }
         if (!pinch || event.touches.length !== 2) return;
         event.preventDefault();
         const [a, b] = event.touches;
@@ -41,12 +49,18 @@ export function connectGestures(surface, { step, canTurn, edgeTap, zoom, scale }
         }
         const point = start;
         start = null;
-        if (!point || !canTurn() || event.touches.length || !window.getSelection()?.isCollapsed) return;
+        if (!point || !canTurn() || event.touches.length || !window.getSelection()?.isCollapsed) {
+            release(false);
+            return;
+        }
         const touch = event.changedTouches[0];
         const x = touch.clientX - point.x;
         const y = touch.clientY - point.y;
         const duration = performance.now() - point.at;
-        if (Math.abs(x) > 52 && Math.abs(x) > Math.abs(y) * 1.5) {
+        const horizontal = Math.abs(x) > Math.abs(y) * 1.5;
+        const turn = horizontal && (Math.abs(x) > 52 || (duration < 180 && Math.abs(x) > 32));
+        release(turn);
+        if (turn) {
             step(x < 0 ? 1 : -1);
         } else if (edgeTap() && Math.abs(x) < 9 && Math.abs(y) < 9 && duration < 260) {
             const bounds = surface.getBoundingClientRect();
@@ -58,6 +72,7 @@ export function connectGestures(surface, { step, canTurn, edgeTap, zoom, scale }
 
     surface.addEventListener("touchcancel", () => {
         start = null;
+        release(false);
         finishPinch();
     });
 

@@ -27,6 +27,19 @@ class LibraryBackupTest {
             bookmarks = marks, positions = emptyList())
 
     @Test
+    fun progressIsOptionalForLegacyBackupsAndRoundTripsForNewReaders() {
+        val position = ReadingPosition(path, path, "序言", "a".repeat(64), "p12", "段落", 8, now, 43)
+        val data = backup(emptyList()).copy(positions = listOf(position))
+        val json = ByteArrayOutputStream().also { writeLibraryBackup(data, it, now) }.toString("UTF-8")
+        assertEquals(data, readLibraryBackup(json.byteInputStream(), now))
+        val legacy = json.replace(Regex(""",\s*"progress"\s*:\s*43"""), "")
+        assertEquals(position.copy(progress = null), readLibraryBackup(legacy.byteInputStream(), now).positions.single())
+        assertThrows(IllegalArgumentException::class.java) {
+            writeLibraryBackup(data.copy(positions = listOf(position.copy(progress = 101))), ByteArrayOutputStream(), now)
+        }
+    }
+
+    @Test
     fun largePlaintextBackupCanBeExportedAndRestored() {
         val data = backup(List(700) { note.copy(id = "note-$it") })
         val file = workspace.newFile()

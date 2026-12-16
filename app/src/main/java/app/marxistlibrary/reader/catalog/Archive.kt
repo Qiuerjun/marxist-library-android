@@ -223,6 +223,13 @@ class Archive(
         }
     }
 
+    // Browsing a grid must not trigger a network request for every visible document.
+    suspend fun cachedCover(path: String): File? = withContext(Dispatchers.IO) {
+        val metadata = dao.page(path)?.metadata ?: return@withContext null
+        val cover = decode(metadata).cover ?: return@withContext null
+        files.image(cover.key, cover.extension).takeIf { it.isFile }
+    }
+
     suspend fun coverFile(path: String): File? = withContext(Dispatchers.IO) {
         if (settings.current().coverStyle == CoverStyle.TEXT) return@withContext null
         val ref = ArchiveRef.parse(path) ?: return@withContext null
@@ -293,10 +300,15 @@ class Archive(
     suspend fun catalogAuthors() = withContext(Dispatchers.IO) { dao.catalogAuthors() }
 
     suspend fun findCatalog(query: String, author: String = "", collection: String = "",
-        directoriesOnly: Boolean = false): List<CatalogEntry> = withContext(Dispatchers.IO) {
+        directoriesOnly: Boolean = false, format: PageFormat? = null): List<CatalogEntry> = withContext(Dispatchers.IO) {
         val keyword = chinese.fold(query).take(120)
-        if (keyword.isBlank() && author.isEmpty() && collection.isEmpty() && !directoriesOnly) return@withContext emptyList()
-        rankCatalog(dao.findCatalog(keyword, author, collection, directoriesOnly), keyword, chinese::fold)
+        if (keyword.isBlank() && author.isEmpty() && collection.isEmpty() && !directoriesOnly && format == null) return@withContext emptyList()
+        val entries = dao.findCatalog(keyword, author, collection, directoriesOnly)
+        val matching = if (format == null) entries else entries.filter { item ->
+            val type = if (item.kind == "directory") PageFormat.DIRECTORY else PageFormat.fromPath(item.path)
+            type == format
+        }
+        rankCatalog(matching, keyword, chinese::fold)
     }
 
     suspend fun findParagraphs(query: String, author: String = "", collection: String = "",
@@ -304,6 +316,12 @@ class Archive(
         val keyword = chinese.fold(query).take(120)
         val terms = chinese.matchQuery(keyword)
         if (terms.isBlank()) emptyList() else dao.findParagraphs(terms, keyword, author, collection, limit, offset)
+    }
+
+    suspend fun bookParent(path: String, edition: String): CatalogEntry? = withContext(Dispatchers.IO) {
+        val parent = if (edition != path) edition else seeds.parent(path)?.parent
+            ?: dao.directoryParents(path).singleOrNull()?.parent
+        parent?.takeUnless { it == LibraryDirectory.ref.path }?.let { dao.entry(it) }
     }
 
     suspend fun entry(path: String) = withContext(Dispatchers.IO) {
@@ -508,7 +526,7 @@ class Archive(
     }
 
     private fun saveLinks(ref: ArchiveRef, page: ParsedPage, parent: CatalogEntry?) {
-        val author = parent?.takeIf { it.category == "作者" }?.title ?: parent?.author.orEmpty()
+        val author = parent?.takeIf { it.category == "作者" && !it.title.isSiteInformation() }?.title ?: parent?.author.orEmpty()
         val links = page.details.chapters.mapIndexed { order, chapter ->
             val current = dao.entry(chapter.ref.path)
             if (current?.key == chapter.ref.key && !current.title.isNavigationLabel()) {
@@ -530,6 +548,7 @@ class Archive(
     private fun classify(chapter: Chapter): String {
         seeds.category(chapter.ref.path)?.let { return it }
         return when {
+            chapter.title.isSiteInformation() -> "专题"
             chapter.title.contains("词典") -> "词典"
             chapter.title.contains("全集") || chapter.title.contains("文集") -> "全集"
             chapter.title.contains("国际") || chapter.ref.path.contains("/update/") ||
@@ -662,6 +681,10 @@ class Archive(
 // Spend unused time on the current source while leaving time to connect to the mirrors still in line.
 internal fun mirrorReadTimeout(remaining: Long, later: Int): Long =
     minOf(10_000L, maxOf(remaining / (later + 1), remaining - 2_300L * later))
+
+// Older catalogs inferred 'author' for every short link on the archive homepage.
+internal fun String.isSiteInformation() = this == "我们是谁" || this == "文库志愿者须知" ||
+    this == "待整理文献一览表" || this == "联系我们" || this == "关于我们"
 
 internal fun rankCatalog(entries: List<CatalogEntry>, keyword: String, fold: (String) -> String): List<CatalogEntry> =
     entries.asSequence().filterNot { it.title.isNavigationLabel() }.map { entry ->
