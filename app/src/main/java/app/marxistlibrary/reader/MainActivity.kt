@@ -4,37 +4,32 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.content.res.Resources
+import android.os.Build
+import app.marxistlibrary.reader.settings.DisplayMode
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import app.marxistlibrary.reader.ui.LocalBookTransition
+import app.marxistlibrary.reader.ui.TAB_POSITION
+import app.marxistlibrary.reader.ui.pageTransition
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -55,9 +50,9 @@ import app.marxistlibrary.reader.ui.CatalogScreen
 import app.marxistlibrary.reader.ui.DocumentScreen
 import app.marxistlibrary.reader.ui.DownloadScreen
 import app.marxistlibrary.reader.ui.Glyph
-import app.marxistlibrary.reader.ui.GlyphIcon
+import app.marxistlibrary.reader.ui.LibraryNavigation
 import app.marxistlibrary.reader.ui.LibraryTheme
-import app.marxistlibrary.reader.ui.LocalReaderColors
+import app.marxistlibrary.reader.ui.LocalAppDark
 import app.marxistlibrary.reader.ui.OriginalPageScreen
 import app.marxistlibrary.reader.ui.SearchScreen
 import app.marxistlibrary.reader.ui.SettingsScreen
@@ -68,7 +63,7 @@ import kotlinx.serialization.Serializable
 @Serializable private data object CatalogRoute : NavKey
 @Serializable private data class SearchRoute(val collection: String = "", val title: String = "") : NavKey
 @Serializable private data object ShelfRoute : NavKey
-@Serializable private data object SettingsRoute : NavKey
+@Serializable private data class SettingsRoute(val page: String = "") : NavKey
 @Serializable private data class DownloadRoute(val id: Int) : NavKey
 @Serializable private data class OriginalPageRoute(val address: String) : NavKey
 
@@ -104,7 +99,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) request.value = intent
-        setContent { LibraryRoot(viewModel()) }
+        // Keep the launch window until the saved palette is available. Never block the UI thread on DataStore.
+        val root = window.decorView
+        var themed = false
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!themed) return false
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+        setContent {
+            val model = viewModel<LibraryModel>()
+            val ready by model.preferencesReady.collectAsStateWithLifecycle()
+            if (ready) {
+                LibraryRoot(model)
+                SideEffect { themed = true }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -154,8 +166,21 @@ class MainActivity : ComponentActivity() {
             // Resolving a shared link reads the mirrors on disk. Clear it only after that work finishes.
             request.compareAndSet(supplied, null)
         }
+        // Android draws the starting window before DataStore is available. It persists
+        // this theme by name, so keep the resource names stable across upgrades.
+        LaunchedEffect(preferences.display) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                splashScreen.setSplashScreenTheme(when (preferences.display) {
+                    DisplayMode.SYSTEM -> Resources.ID_NULL
+                    DisplayMode.LIGHT -> R.style.LibraryLaunchLight
+                    DisplayMode.DARK -> R.style.LibraryLaunchDark
+                    DisplayMode.BLACK -> R.style.LibraryLaunchBlack
+                })
+            }
+        }
         LibraryTheme(preferences) {
-            val dark = LocalReaderColors.current.dark
+            val dark = LocalAppDark.current
+            val motion = preferences.motion
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
@@ -168,77 +193,67 @@ class MainActivity : ComponentActivity() {
                 bottomBar = {
                     val index = tabs.indexOfFirst { it.first == current }
                     if (index >= 0) {
-                        val indicator by animateFloatAsState(index.toFloat(), tween(180))
-                        val accent = MaterialTheme.colorScheme.primary
-                        NavigationBar(Modifier.drawWithContent {
-                            drawContent()
-                            val x = size.width * (indicator + .5f) / tabs.size
-                            val center = if (layoutDirection == LayoutDirection.Ltr) x else size.width - x
-                            drawLine(accent, Offset(center - 13.dp.toPx(), 1.dp.toPx()),
-                                Offset(center + 13.dp.toPx(), 1.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
-                        }) {
-                            tabs.forEach { (route, label, glyph) ->
-                                NavigationBarItem(
-                                    selected = current == route,
-                                    onClick = {
-                                        if (current != route) {
-                                            while (stack.size > 1) back()
-                                            if (route != CatalogRoute) open(route)
-                                        }
-                                    },
-                                    label = { Text(label) },
-                                    icon = { GlyphIcon(glyph) }
-                                )
+                        LibraryNavigation(tabs.map { it.second to it.third }, index) { target ->
+                            val route = tabs[target].first
+                            if (current != route) {
+                                while (stack.size > 1) back()
+                                if (route != CatalogRoute) open(route)
                             }
                         }
                     }
                 }
             ) { padding ->
-                NavDisplay(
-                    backStack = stack,
-                    modifier = Modifier.padding(padding).consumeWindowInsets(padding),
-                    entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
-                    onBack = ::back,
-                    transitionSpec = {
-                        val enter = when {
-                            tabs.any { it.first == current } -> fadeIn(tween(180))
-                            current is DocumentRoute && stack.getOrNull(stack.size - 2) is DocumentRoute ->
-                                fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 24 }
-                            else -> fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 14 }
-                        }
-                        enter togetherWith fadeOut(tween(120))
-                    },
-                    popTransitionSpec = {
-                        val exit = when {
-                            current is DocumentRoute -> fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 24 }
-                            tabs.any { it.first == initialState.entries.lastOrNull()?.contentKey } ->
-                                fadeOut(tween(150))
-                            else -> fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 14 }
-                        }
-                        fadeIn(tween(160)) togetherWith exit
-                    },
-                    entryProvider = entryProvider {
-                        entry<CatalogRoute> {
-                            CatalogScreen(model, ::open, { open(SearchRoute()) }, { open(SettingsRoute) })
-                        }
-                        entry<SearchRoute> { route ->
-                            SearchScreen(model, ::open, { open(SettingsRoute) }, route.collection, route.title,
-                                back = if (route.collection.isEmpty()) null else ::back)
-                        }
-                        entry<ShelfRoute> {
-                            ShelfScreen(model, ::open, { open(DownloadRoute(it)) }, { open(SettingsRoute) })
-                        }
-                        entry<SettingsRoute> { SettingsScreen(model, ::back, ::open) }
-                        entry<DownloadRoute> { route -> DownloadScreen(model, route.id, ::back, ::open) }
-                        entry<OriginalPageRoute> { route -> OriginalPageScreen(route.address, ::back, model::notice) }
-                        entry<DocumentRoute> { route ->
-                            DocumentScreen(model, route, ::back, ::open, ::replace, ::openDirectory, { open(SettingsRoute) },
-                                download = { open(DownloadRoute(it)) },
-                                openOriginal = { open(OriginalPageRoute(it)) },
-                                searchCollection = { path, title -> open(SearchRoute(path, title)) })
-                        }
+                SharedTransitionLayout {
+                    CompositionLocalProvider(LocalBookTransition provides this) {
+                        NavDisplay(
+                            backStack = stack,
+                            modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+                            entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+                            onBack = ::back,
+                            transitionSpec = {
+                                pageTransition(motion, back = false,
+                                    from = initialState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int,
+                                    to = targetState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int)
+                            },
+                            popTransitionSpec = {
+                                pageTransition(motion, back = true,
+                                    from = initialState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int,
+                                    to = targetState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int)
+                            },
+                            predictivePopTransitionSpec = {
+                                pageTransition(motion, back = true, tracking = true)
+                            },
+                            entryProvider = entryProvider {
+                                entry<CatalogRoute>(metadata = mapOf(TAB_POSITION to 0)) {
+                                    CatalogScreen(model, ::open, { open(SearchRoute()) }, { open(SettingsRoute()) })
+                                }
+                                entry<SearchRoute>(metadata = { route ->
+                                    if (route.collection.isEmpty()) mapOf(TAB_POSITION to 1) else emptyMap()
+                                }) { route ->
+                                    SearchScreen(model, ::open, { open(SettingsRoute()) }, route.collection, route.title,
+                                        back = if (route.collection.isEmpty()) null else ::back)
+                                }
+                                entry<ShelfRoute>(metadata = mapOf(TAB_POSITION to 2)) {
+                                    ShelfScreen(model, ::open, { open(DownloadRoute(it)) }, { open(SettingsRoute()) })
+                                }
+                                entry<SettingsRoute> { route ->
+                                    SettingsScreen(model, route.page, { open(SettingsRoute(it)) }, ::back, ::open)
+                                }
+                                entry<DownloadRoute> { route -> DownloadScreen(model, route.id, ::back, ::open) }
+                                entry<OriginalPageRoute> { route -> OriginalPageScreen(route.address, ::back, model::notice) }
+                                entry<DocumentRoute> { route ->
+                                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                        DocumentScreen(model, route, ::back, ::open, ::replace, ::openDirectory,
+                                            settings = { open(SettingsRoute()) },
+                                            download = { open(DownloadRoute(it)) },
+                                            openOriginal = { open(OriginalPageRoute(it)) },
+                                            searchCollection = { path, title -> open(SearchRoute(path, title)) })
+                                    }
+                                }
+                            }
+                        )
                     }
-                )
+                }
             }
         }
     }

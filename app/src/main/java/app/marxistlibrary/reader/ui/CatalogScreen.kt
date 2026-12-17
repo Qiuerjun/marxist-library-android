@@ -2,6 +2,11 @@ package app.marxistlibrary.reader.ui
 
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import app.marxistlibrary.reader.catalog.isSiteInformation
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +38,6 @@ import androidx.compose.runtime.key
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,9 +75,9 @@ internal fun browseEntries(catalog: List<CatalogEntry>, group: String, seeds: Li
 
 @Composable
 fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: () -> Unit, settings: () -> Unit) {
-    val entries by model.catalog.collectAsStateWithLifecycle(initialValue = emptyList())
-    val updates by model.updates.collectAsStateWithLifecycle(initialValue = emptyList())
-    val history by model.library.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val entries by model.catalog.collectAsStateWithLifecycle()
+    val updates by model.updates.collectAsStateWithLifecycle()
+    val history = model.recent.collectAsStateWithLifecycle().value.orEmpty()
     val preferences by model.preferences.collectAsStateWithLifecycle()
     val startup = remember(model) { model.archive.seedEntries() }
     val catalog = entries.ifEmpty { startup }
@@ -109,21 +113,25 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
             finally { synchronization.value = null }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        Toolbar("中文马克思主义文库", actions = { IconAction(Glyph.SETTINGS, "设置", action = settings) })
+    var direction by remember { androidx.compose.runtime.mutableIntStateOf(1) }
+    val state = rememberLazyListState()
+    val categoryMotion = Modifier.reveal(group, direction)
+    val compact by remember { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 80 } }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Toolbar(if (compact) "文库" else "中文马克思主义文库", actions = { IconAction(Glyph.SETTINGS, "设置", action = settings) })
         BoxWithConstraints(Modifier.weight(1f)) {
-            val inset = if (maxWidth >= 840.dp) 36.dp else 20.dp
+            val inset = if (maxWidth >= 840.dp) 36.dp else 16.dp
             val labelWidth = with(LocalDensity.current) { MaterialTheme.typography.titleMedium.fontSize.toDp() }
             val columns = ((maxWidth - inset * 2 + 10.dp) / (68.dp + labelWidth * 5)).toInt().coerceIn(1, 4)
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize(), state = state,
                 contentPadding = PaddingValues(start = inset, end = inset, top = 6.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item("browse") {
                     Surface(
                         onClick = search, modifier = Modifier.fillMaxWidth().heightIn(min = 55.dp),
-                        shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -142,30 +150,34 @@ fun CatalogScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, search: ()
                 }
                 item("categories") {
                     SectionTitle("浏览文库", if (progress == null) "同步目录" else "同步中", ::refresh)
-                    LibraryTabs(groups, group) { group = it }
+                    LibraryTabs(groups, group) {
+                        direction = if (groups.indexOf(it) > groups.indexOf(group)) 1 else -1
+                        group = it
+                    }
                     progress?.takeUnless { it.stage == ArchiveStage.UPDATES }?.let { ArchiveLoadingPanel(it) }
                 }
                 if (group == "最近") {
                     if (history.isEmpty()) item { MessagePanel("还没有阅读记录", "打开文献后可以在这里继续阅读") }
                     items(history.take(8), key = { "recent-" + it.edition }) { position ->
                         val info = rememberResumeInfo(model, position)
-                        EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) }
+                        Column(categoryMotion) { EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) } }
                     }
                 }
                 if (group == "经典") {
                     items(shown, key = { "classic-" + it.key }) { entry ->
-                        EntryRow(entry.title, entry.author) { open(entry.route()) }
+                        Column(categoryMotion) { EntryRow(entry.title, entry.author) { open(entry.route()) } }
                     }
                 } else items(shown.chunked(columns)) { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth().then(categoryMotion), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { entry ->
+                            val source = remember { MutableInteractionSource() }
                             Surface(
-                                onClick = { open(entry.route()) },
-                                modifier = Modifier.weight(1f).heightIn(min = 62.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                onClick = { open(entry.route()) }, interactionSource = source,
+                                modifier = Modifier.weight(1f).pressScale(source).heightIn(min = 56.dp),
+                                color = Color.Transparent,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Row(Modifier.padding(horizontal = 7.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                                Row(Modifier.padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val portrait = when (entry.path) {
                                         "/chinese/marx/index.htm" -> R.drawable.portrait_marx
@@ -222,21 +234,22 @@ private fun Featured(
     val cover = if (coverStyle == CoverStyle.SOURCE_IMAGE) {
         sourceCover(model.archive, info?.coverPath ?: recommendation?.path.orEmpty())
     } else null
-    Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer) {
+    val source = remember { MutableInteractionSource() }
+    Surface(onClick = onOpen, interactionSource = source, modifier = Modifier.fillMaxWidth().pressScale(source),
+        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BookCover(title, Modifier.size(85.dp, 108.dp), cover = cover)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            BookCover(title, Modifier.size(82.dp, 112.dp).sharedCover(info?.coverPath ?: recommendation?.path.orEmpty()), cover = cover)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(if (position != null) "继续阅读" else "经典文献", style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary)
-                Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimaryContainer,
+                Text(title, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
                 val descriptor = info?.detail ?: recommendation?.author.orEmpty()
                 if (descriptor.isNotBlank()) Text(if (info?.chapter == true) descriptor.replaceFirst(" · ", "\n") else descriptor, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
-                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 position?.progress?.let { percent ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f))
+                        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f), drawStopIndicator = {})
                         Text("${if (info?.chapter == true || position.path.endsWith(".epub", true)) "本章" else "本篇"} $percent%",
                             style = MaterialTheme.typography.labelMedium)
                     }

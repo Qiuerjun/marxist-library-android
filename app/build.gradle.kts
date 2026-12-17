@@ -18,8 +18,8 @@ android {
         applicationId = "app.marxistlibrary.reader"
         minSdk = 26
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.2.0"
+        versionCode = 19
+        versionName = "1.3.0"
         testInstrumentationRunner = "app.marxistlibrary.reader.validation.DeviceRegression"
     }
 

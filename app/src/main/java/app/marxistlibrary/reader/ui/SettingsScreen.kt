@@ -1,18 +1,23 @@
 package app.marxistlibrary.reader.ui
 
 import android.net.Uri
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.toColorInt
+import app.marxistlibrary.reader.settings.Accent
+import app.marxistlibrary.reader.settings.DisplayMode
+import app.marxistlibrary.reader.settings.Motion
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -20,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -33,6 +37,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,14 +77,17 @@ import java.time.Instant
 import kotlin.math.roundToInt
 
 @Composable
-fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) -> Unit) {
+fun SettingsScreen(
+    model: LibraryModel, page: String, section: (String) -> Unit, back: () -> Unit, open: (DocumentRoute) -> Unit
+) {
     val context = LocalContext.current
     val originalPageDataCleared = stringResource(R.string.original_page_data_cleared)
     val prefs by model.preferences.collectAsStateWithLifecycle()
-    val sources by model.mirrors.sources.collectAsStateWithLifecycle(initialValue = emptyList())
-    val checks by model.mirrors.checks.collectAsStateWithLifecycle()
-    val network by model.mirrors.networkIds.collectAsStateWithLifecycle(initialValue = model.mirrors.networkId())
-    val checking by model.mirrors.checking.collectAsStateWithLifecycle(initialValue = emptySet())
+    val mirrors = page == "内容来源"
+    val sources = if (mirrors) model.mirrors.sources.collectAsStateWithLifecycle(initialValue = emptyList()).value else emptyList()
+    val checks = if (mirrors) model.mirrors.checks.collectAsStateWithLifecycle().value else emptyMap()
+    val network = if (mirrors) model.mirrors.networkIds.collectAsStateWithLifecycle(initialValue = 0L).value else 0L
+    val checking = if (mirrors) model.mirrors.checking.collectAsStateWithLifecycle(initialValue = emptySet()).value else emptySet()
     var scanning by remember { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var opening by rememberSaveable { mutableStateOf(false) }
@@ -91,7 +100,9 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
     var clearWebDialog by rememberSaveable { mutableStateOf(false) }
     var clearingWeb by remember { mutableStateOf(false) }
 
-    LaunchedEffect(model) { storage = model.archive.storageUsage() }
+    LaunchedEffect(model, page) {
+        if (page == "网络与存储") storage = model.archive.storageUsage()
+    }
     val backupFile = remember(context.cacheDir) { File(context.cacheDir, "library-backup-export.json") }
     val backupScope = rememberCoroutineScope()
 
@@ -149,120 +160,150 @@ fun SettingsScreen(model: LibraryModel, back: () -> Unit, open: (DocumentRoute) 
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Toolbar("设置", back)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 30.dp)) {
-            item("theme") {
-                SectionTitle("外观与排版")
+    val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Toolbar(page.ifEmpty { "设置" }, back)
+        LazyColumn(Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 30.dp, top = 12.dp)) {
+            if (page.isEmpty()) item("menu") {
+                SectionTitle("显示与阅读")
+                SettingsGroup {
+                    EntryRow("应用外观", listOf(prefs.display.label,
+                        if (prefs.dynamic && Build.VERSION.SDK_INT >= 31) "壁纸取色" else prefs.accent.label,
+                        "动效${prefs.motion.label}").joinToString(" · "), Glyph.THEME) { section("应用外观") }
+                    EntryRow("阅读排版", "${prefs.appearance.label} · ${prefs.font.label} · ${prefs.fontSize} sp", Glyph.TYPE) {
+                        section("阅读排版")
+                    }
+                    PreferenceRow("本机搜索历史", "保留 10 条，关闭清空", icon = Glyph.CLOCK) {
+                        Switch(history.first, { value -> model.action { model.settings.keepSearches(value) } })
+                    }
+                }
+                SectionTitle("文库与数据")
+                SettingsGroup {
+                    EntryRow("内容来源", if (prefs.fixedSource.isEmpty()) "自动选源" else "固定镜像", Glyph.LINK) { section("内容来源") }
+                    EntryRow("网络与存储", "下载、自动更新与缓存", Glyph.DOWNLOAD) { section("网络与存储") }
+                    EntryRow("备份与导出", "书架、阅读记录与笔记", Glyph.NOTES) { section("备份与导出") }
+                }
+                Spacer(Modifier.height(16.dp))
+                SettingsGroup {
+                    EntryRow("关于", "检查应用更新、许可与声明", Glyph.BOOK) { section("关于") }
+                }
+            }
+            if (page == "应用外观") item("theme") {
+                AppAppearance(model, prefs)
+            }
+            if (page == "阅读排版") item("reader") {
+                SectionTitle("阅读纸张")
                 AppearanceOptions(model, prefs)
-                Text("封面样式", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleMedium)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CoverStyle.entries.forEach { style ->
-                        FilterChip(selected = prefs.coverStyle == style,
-                            onClick = { model.action { model.settings.coverStyle(style) } },
-                            label = { Text(style.label) })
-                    }
-                }
-                TypographyOptions(model, prefs)
+                SectionTitle("正文与翻页")
+                SettingsGroup { TypographyOptions(model, prefs) }
             }
-            item("mirror") {
-                SectionTitle("内容来源", if (scanning) "检测中" else "检测全部") {
-                    if (!scanning) {
-                        scanning = true
-                        model.action {
-                            try { model.mirrors.inspectAll() } finally { scanning = false }
-                        }
-                    }
-                }
-                PreferenceRow("自动选源", "优先主站，超时或缺页时尝试其他来源") {
-                    RadioButton(prefs.fixedSource.isEmpty(), { model.action { model.settings.fixedSource("") } })
-                }
-                Text("响应时间取中文首页。达到 2.5 秒时标为较慢，样本文献另行检测。",
-                    Modifier.padding(top = 10.dp, bottom = 3.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            items(sources, key = { it.id }) { source ->
-                val observed = checks[source.id]?.takeIf { it.network == network }
-                val stale = observed?.takeIf { it.problem == null }?.latestYear?.let { year ->
-                    checks[MainSource.id]?.takeIf { it.network == network && it.problem == null }?.latestYear?.let { year < it }
-                } == true
-                val status = probeStatus(observed, (source.id to network) in checking, network != 0L)
-                MirrorOption(source, observed, status, stale, prefs.fixedSource == source.id,
-                    choose = { model.action { model.settings.fixedSource(source.id) } },
-                    probe = { model.action { model.mirrors.probe(source) } },
-                    remove = { model.action { model.mirrors.remove(source.id) } },
-                    allowLocalNetwork = { allowed -> model.action { model.mirrors.allowLocalNetwork(source.id, allowed) } }
-                )
-            }
-            item("extra-sources") {
-                TextButton(onClick = { adding = true }) { Text("添加自定义 HTTPS 镜像") }
-                TextButton(onClick = { opening = true }) { Text("粘贴文库链接") }
-            }
-            item("network") {
-                SectionTitle("网络与存储")
-                PreferenceRow("仅 Wi-Fi 下载", "限制后台下载使用的网络") {
-                    Switch(prefs.wifiOnly, { value -> model.action { model.downloads.setWifiOnly(value) } })
-                }
-                PreferenceRow("使用系统代理", "允许系统代理连接公开镜像，镜像域名可由代理解析") {
-                    Switch(prefs.useSystemProxy, { value -> model.action { model.settings.useSystemProxy(value) } })
-                }
-                PreferenceRow("定时检查文库更新", "联网时每天尝试刷新站方 RSS") {
-                    Switch(prefs.autoRefresh, { value -> model.action { model.app.setPeriodicRefresh(value) } })
-                }
-                val usage = storage
-                fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
-                val details = usage?.let {
-                    "临时缓存 ${size(it.cache)}\n离线文献 ${size(it.offline)}\n待续传文件 ${size(it.partial)}"
-                }.orEmpty()
-                PreferenceRow("文献存储", details) {
-                    TextButton(enabled = usage != null && !cleaning, onClick = {
-                        cleaning = true
-                        model.action {
-                            try {
-                                val freed = model.archive.trimCache(clear = true)
-                                storage = model.archive.storageUsage()
-                                model.notice("已清理 ${android.text.format.Formatter.formatShortFileSize(context, freed)} 缓存")
-                            } finally { cleaning = false }
-                        }
-                    }) { Text("清理缓存") }
-                }
-                if (cleaning) LoadingPanel("正在清理缓存")
-                else if (usage == null) LoadingPanel("正在统计存储占用")
-                EntryRow(
-                    stringResource(R.string.original_page_clear_data),
-                    stringResource(R.string.original_page_clear_data_details),
-                    Glyph.REFRESH
-                ) { if (!clearingWeb) clearWebDialog = true }
-            }
-            item("backup") {
-                SectionTitle("备份与导出")
-                backupWork?.let { LoadingPanel(it) }
-                EntryRow("导出书架备份", "收藏、书签、笔记和阅读进度", Glyph.DOWNLOAD) {
-                    workOnBackup("正在准备书架备份") {
-                        var pickerOpened = false
-                        try {
-                            withContext(Dispatchers.IO) {
-                                backupFile.outputStream().buffered().use { model.library.export(it) }
+            if (page == "内容来源") {
+                item("mirror") {
+                    SectionTitle("内容来源", if (scanning) "检测中" else "检测全部") {
+                        if (!scanning) {
+                            scanning = true
+                            model.action {
+                                try { model.mirrors.inspectAll() } finally { scanning = false }
                             }
-                            exportBackup.launch("文库书架备份.json")
-                            pickerOpened = true
-                        } finally {
-                            if (!pickerOpened) withContext(NonCancellable + Dispatchers.IO) { backupFile.delete() }
                         }
                     }
+                    PreferenceRow("自动选源", "优先主站，超时或缺页时尝试其他来源") {
+                        RadioButton(prefs.fixedSource.isEmpty(), { model.action { model.settings.fixedSource("") } })
+                    }
+                    Text("响应时间取中文首页。达到 2.5 秒时标为较慢，样本文献另行检测。",
+                        Modifier.padding(top = 10.dp, bottom = 3.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
                 }
-                EntryRow("恢复书架备份", "选择备份文件后预览可导入的项目", Glyph.SHELF) {
-                    if (backupWork == null) importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                items(sources, key = { it.id }) { source ->
+                    val observed = checks[source.id]?.takeIf { it.network == network }
+                    val stale = observed?.takeIf { it.problem == null }?.latestYear?.let { year ->
+                        checks[MainSource.id]?.takeIf { it.network == network && it.problem == null }?.latestYear?.let { year < it }
+                    } == true
+                    val status = probeStatus(observed, (source.id to network) in checking, network != 0L)
+                    MirrorOption(source, observed, status, stale, prefs.fixedSource == source.id,
+                        choose = { model.action { model.settings.fixedSource(source.id) } },
+                        probe = { model.action { model.mirrors.probe(source) } },
+                        remove = { model.action { model.mirrors.remove(source.id) } },
+                        allowLocalNetwork = { allowed -> model.action { model.mirrors.allowLocalNetwork(source.id, allowed) } }
+                    )
                 }
-                EntryRow("导出阅读笔记", "将选中段落、笔记和原文链接保存为 Markdown", Glyph.NOTES) {
-                    if (backupWork == null) exportNotes.launch("文库阅读笔记.md")
+                item("extra-sources") {
+                    TextButton(onClick = { adding = true }) { Text("添加自定义 HTTPS 镜像") }
+                    TextButton(onClick = { opening = true }) { Text("粘贴文库链接") }
                 }
             }
-            item("about") {
-                AboutSection(
-                    openDocument = { aboutDocument = it },
-                    checkUpdates = { showAppUpdate = true }
-                )
+            if (page == "网络与存储") item("network") {
+                SettingsGroup {
+                    SectionTitle("网络与存储")
+                    PreferenceRow("仅 Wi-Fi 下载", "限制后台下载使用的网络") {
+                        Switch(prefs.wifiOnly, { value -> model.action { model.downloads.setWifiOnly(value) } })
+                    }
+                    PreferenceRow("使用系统代理", "允许系统代理连接公开镜像，镜像域名可由代理解析") {
+                        Switch(prefs.useSystemProxy, { value -> model.action { model.settings.useSystemProxy(value) } })
+                    }
+                    PreferenceRow("定时检查文库更新", "联网时每天尝试刷新站方 RSS") {
+                        Switch(prefs.autoRefresh, { value -> model.action { model.app.setPeriodicRefresh(value) } })
+                    }
+                    val usage = storage
+                    fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
+                    val details = usage?.let {
+                        "临时缓存 ${size(it.cache)}\n离线文献 ${size(it.offline)}\n待续传文件 ${size(it.partial)}"
+                    }.orEmpty()
+                    PreferenceRow("文献存储", details) {
+                        TextButton(enabled = usage != null && !cleaning, onClick = {
+                            cleaning = true
+                            model.action {
+                                try {
+                                    val freed = model.archive.trimCache(clear = true)
+                                    storage = model.archive.storageUsage()
+                                    model.notice("已清理 ${android.text.format.Formatter.formatShortFileSize(context, freed)} 缓存")
+                                } finally { cleaning = false }
+                            }
+                        }) { Text("清理缓存") }
+                    }
+                    if (cleaning) LoadingPanel("正在清理缓存")
+                    else if (usage == null) LoadingPanel("正在统计存储占用")
+                    EntryRow(
+                        stringResource(R.string.original_page_clear_data),
+                        stringResource(R.string.original_page_clear_data_details),
+                        Glyph.REFRESH
+                    ) { if (!clearingWeb) clearWebDialog = true }
+                }
+            }
+            if (page == "备份与导出") item("backup") {
+                SettingsGroup {
+                    SectionTitle("备份与导出")
+                    backupWork?.let { LoadingPanel(it) }
+                    EntryRow("导出书架备份", "收藏、书签、笔记和阅读进度", Glyph.DOWNLOAD) {
+                        workOnBackup("正在准备书架备份") {
+                            var pickerOpened = false
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    backupFile.outputStream().buffered().use { model.library.export(it) }
+                                }
+                                exportBackup.launch("文库书架备份.json")
+                                pickerOpened = true
+                            } finally {
+                                if (!pickerOpened) withContext(NonCancellable + Dispatchers.IO) { backupFile.delete() }
+                            }
+                        }
+                    }
+                    EntryRow("恢复书架备份", "选择备份文件后预览可导入的项目", Glyph.SHELF) {
+                        if (backupWork == null) importBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                    }
+                    EntryRow("导出阅读笔记", "将选中段落、笔记和原文链接保存为 Markdown", Glyph.NOTES) {
+                        if (backupWork == null) exportNotes.launch("文库阅读笔记.md")
+                    }
+                }
+            }
+            if (page == "关于") item("about") {
+                SettingsGroup {
+                    AboutSection(
+                        openDocument = { aboutDocument = it },
+                        checkUpdates = { showAppUpdate = true }
+                    )
+                }
             }
         }
     }
@@ -403,7 +444,7 @@ private fun MirrorStatus(status: ProbeStatus, label: String, stale: Boolean) {
         ProbeStatus.WRONG_CONTENT, ProbeStatus.INCOMPLETE -> Glyph.WARNING
         ProbeStatus.UNTESTED, ProbeStatus.CHECKING -> Glyph.REFRESH
     }
-    val dark = LocalReaderColors.current.dark
+    val dark = LocalAppDark.current
     val colors = when {
         status in setOf(ProbeStatus.TIMEOUT, ProbeStatus.FAILED, ProbeStatus.WRONG_CONTENT) ->
             if (dark) Color(0xFFFFB5AC) to Color(0xFF4A2927) else Color(0xFF923831) to Color(0xFFFAE2DF)
@@ -426,10 +467,16 @@ private fun MirrorStatus(status: ProbeStatus, label: String, stale: Boolean) {
 
 @Composable
 private fun PreferenceRow(
-    title: String, description: String, detail: @Composable (() -> Unit)? = null, actions: @Composable () -> Unit
+    title: String, description: String, icon: Glyph? = null, detail: @Composable (() -> Unit)? = null,
+    actions: @Composable () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(horizontal = if (icon != null) 12.dp else 4.dp,
+        vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            GlyphIcon(icon, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(14.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             detail?.invoke()
             if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
@@ -437,14 +484,95 @@ private fun PreferenceRow(
         }
         actions()
     }
-    HorizontalDivider()
+}
+
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), content = content)
+    }
+}
+
+@Composable
+private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
+    val dynamic = Build.VERSION.SDK_INT >= 31 && prefs.dynamic
+    SectionTitle("显示模式")
+    SettingsGroup {
+        LibraryTabs(DisplayMode.entries.map { it.label }, prefs.display.label) { label ->
+            model.action { model.settings.display(DisplayMode.entries.first { it.label == label }) }
+        }
+        PreferenceRow("增强对比度", "加深文字与控件的明暗差别") {
+            Switch(prefs.contrast, { model.action { model.settings.contrast(it) } })
+        }
+    }
+    SectionTitle("主题颜色")
+    SettingsGroup {
+        if (Build.VERSION.SDK_INT >= 31) {
+            PreferenceRow("壁纸取色", "使用系统动态配色，保留阅读纸张") {
+                Switch(dynamic, { model.action { model.settings.dynamic(it) } })
+            }
+        }
+        Accent.entries.chunked(3).forEach { row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEach { choice ->
+                    val active = !dynamic && choice == prefs.accent
+                    val swatch = Color(if (LocalAppDark.current) choice.night else choice.day)
+                    Surface(onClick = { model.action { model.settings.accent(choice) } },
+                        modifier = Modifier.weight(1f).semantics { selected = active }, shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Surface(shape = CircleShape, color = swatch) {
+                                Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                    if (active) GlyphIcon(Glyph.CHECK, null, 19.dp,
+                                        if (LocalAppDark.current) Color.Black else Color.White)
+                                }
+                            }
+                            Text(choice.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SectionTitle("动态效果")
+    SettingsGroup {
+        LibraryTabs(Motion.entries.map { it.label }, prefs.motion.label) { label ->
+            model.action { model.settings.motion(Motion.entries.first { it.label == label }) }
+        }
+        Text("控制页面切换、列表和翻页动效。系统关闭动画时优先遵循系统设置。",
+            Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    SectionTitle("封面样式")
+    SettingsGroup {
+        LibraryTabs(CoverStyle.entries.map { it.label }, prefs.coverStyle.label) { label ->
+            model.action { model.settings.coverStyle(CoverStyle.entries.first { it.label == label }) }
+        }
+    }
 }
 
 @Composable
 fun AppearanceOptions(model: LibraryModel, preferences: ReadingSettings) {
-    val choices = Appearance.entries
-    LibraryTabs(choices.map { it.label }, preferences.appearance.label) { label ->
-        model.action { model.settings.appearance(choices.first { it.label == label }) }
+    val choices = listOf(Appearance.SYSTEM, Appearance.WHITE, Appearance.LIGHT, Appearance.PAPER,
+        Appearance.GREEN, Appearance.GRAY, Appearance.DARK, Appearance.BLACK, Appearance.CUSTOM)
+    choices.chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { choice ->
+                val palette = readerColors(preferences.copy(appearance = choice), LocalAppDark.current)
+                val active = preferences.appearance == choice
+                Surface(onClick = { model.action { model.settings.appearance(choice) } },
+                    modifier = Modifier.weight(1f).semantics { selected = active }, color = Color(palette.paper.toColorInt()),
+                    contentColor = Color(palette.ink.toColorInt()), shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(if (active) 2.dp else 1.dp,
+                        if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+                    Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center) {
+                        if (active) GlyphIcon(Glyph.CHECK, null, 16.dp, Color(palette.ink.toColorInt()))
+                        Text(choice.label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f, false))
+                    }
+                }
+            }
+        }
     }
     if (preferences.appearance == Appearance.CUSTOM) {
         val papers = listOf("象牙", "浅杏", "竹青", "雾蓝")
@@ -453,12 +581,29 @@ fun AppearanceOptions(model: LibraryModel, preferences: ReadingSettings) {
         LibraryTabs(papers, papers[preferences.customPaper]) { label -> model.action { model.settings.paper(papers.indexOf(label)) } }
         Text("墨色", style = MaterialTheme.typography.labelLarge)
         LibraryTabs(inks, inks[preferences.customInk]) { label -> model.action { model.settings.ink(inks.indexOf(label)) } }
-        Text("山川与河流，历史与生活。", Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.titleMedium)
     }
 }
 
 @Composable
 fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
+    val palette = LocalReaderColors.current
+    Surface(Modifier.fillMaxWidth().padding(vertical = 8.dp), color = Color(palette.paper.toColorInt()),
+        contentColor = Color(palette.ink.toColorInt()), shape = RoundedCornerShape(12.dp)) {
+        val context = LocalContext.current
+        val face = when (preferences.font) {
+            ReaderFont.SANS -> FontFamily.SansSerif
+            ReaderFont.SERIF -> FontFamily.Serif
+            ReaderFont.KAI -> produceState<FontFamily>(FontFamily.Serif, context.assets) {
+                value = withContext(Dispatchers.IO) {
+                    FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "fonts/LXGWWenKaiLite-Regular.ttf"))
+                }
+            }.value
+        }
+        Text("哲学家们只是用不同的方式解释世界，问题在于改变世界。",
+            Modifier.padding(horizontal = preferences.margin.dp, vertical = 12.dp), fontFamily = face,
+            fontSize = preferences.fontSize.sp, lineHeight = (preferences.fontSize * preferences.lineHeight / 100f).sp,
+            maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
     LibraryTabs(listOf("连续滚动", "横向分页"), if (preferences.paged) "横向分页" else "连续滚动") {
         model.action { model.settings.paged(it == "横向分页") }
     }
@@ -491,7 +636,7 @@ fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
 
 @Composable
 fun SliderSetting(title: String, current: Int, range: IntRange, unit: String, update: (Int) -> Unit) {
-    var draft by remember(current) { mutableStateOf(current.toFloat()) }
+    var draft by remember(current) { mutableFloatStateOf(current.toFloat()) }
     Text("$title  ${draft.roundToInt()} $unit", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge)
     Slider(
         value = draft, onValueChange = { draft = it },

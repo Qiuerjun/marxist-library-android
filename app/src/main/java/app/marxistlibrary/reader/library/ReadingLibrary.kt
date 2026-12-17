@@ -149,6 +149,12 @@ class ReadingLibrary(private val database: LibraryDatabase) {
 
     suspend fun removeMark(id: String) = withContext(Dispatchers.IO) { dao.removeBookmark(id) }
 
+    suspend fun removeShelfItems(keys: Set<String>, favorites: Boolean) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            keys.forEach { key -> if (favorites) dao.removeFavorite(key) else dao.removePosition(key) }
+        }
+    }
+
     suspend fun removePosition(edition: String) = withContext(Dispatchers.IO) { dao.removePosition(edition) }
 
     suspend fun export(output: OutputStream) = withContext(Dispatchers.IO) {
@@ -196,4 +202,3 @@ class ReadingLibrary(private val database: LibraryDatabase) {
     }
 
 }
-

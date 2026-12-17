@@ -228,7 +228,8 @@ class ReaderWeb(
                 ReaderFont.SERIF -> "'Noto Serif CJK SC','Noto Serif SC',serif"
                 ReaderFont.KAI -> "WenKai,serif"
             })
-        script("gestures(${preferences.tapEdges},${preferences.autoHideTools})")
+        val motion = preferences.motion.moves && android.animation.ValueAnimator.areAnimatorsEnabled()
+        script("gestures(${preferences.tapEdges},${preferences.autoHideTools},$motion)")
         script("typography($variables,$keepPosition)") { if (keepPosition) reportPosition() }
     }
 
@@ -240,6 +241,8 @@ class ReaderWeb(
             }
         }
     }
+
+    fun seekPercent(percent: Int) = script("seekPercent(${percent.coerceIn(0, 100)})") { reportPosition() }
 
     fun jumpToFootnote(index: Int) = script("jumpToFootnote($index)") { reportPosition() }
 

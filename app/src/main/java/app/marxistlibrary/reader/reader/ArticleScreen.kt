@@ -15,8 +15,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import androidx.core.graphics.toColorInt
+import androidx.compose.material3.Slider
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.Role
@@ -385,12 +393,18 @@ fun TextReader(
         }
     }
 
-    Column(Modifier.fillMaxSize().then(if (immersive) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding())) {
+    val motion = preferences.motion
+    val enterMs = motion.duration(255)
+    val exitMs = motion.duration(205)
+    val paper = Color(colors.paper.toColorInt())
+    val ink = Color(colors.ink.toColorInt())
+    Column(Modifier.fillMaxSize().background(if (immersive) paper else MaterialTheme.colorScheme.surface)
+        .then(if (immersive) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding())) {
         AnimatedVisibility(!immersive, modifier = Modifier.zIndex(1f),
-            enter = expandVertically(tween(180), expandFrom = Alignment.Top),
-            exit = shrinkVertically(tween(150), shrinkTowards = Alignment.Top)) {
+            enter = fadeIn(tween(enterMs)) + slideInVertically(tween(enterMs)) { if (motion.moves) -it else 0 },
+            exit = fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs)) { if (motion.moves) -it else 0 }) {
             Toolbar(title, back = ::returnToLibrary) {
-                val scale by animateFloatAsState(if (marked) 1.1f else 1f, tween(160))
+                val scale by animateFloatAsState(if (marked && motion.moves) 1.18f else 1f, tween(motion.duration(200)))
                 IconButton(onClick = {
                     browser?.capture { anchor ->
                         if (anchor != null) model.action {
@@ -490,7 +504,7 @@ fun TextReader(
                                 }
                             )
                         },
-                        modifier = Modifier.weight(1f).fillMaxSize().clipToBounds(),
+                        modifier = Modifier.weight(1f).fillMaxSize().background(paper).clipToBounds(),
                         onRelease = { web ->
                             if (browser === web) browser = null
                             web.close()
@@ -512,8 +526,8 @@ fun TextReader(
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.bodySmall) }
+                Text(status, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .74f))
+                readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .74f)) }
             }
         }
         if (readingLocation?.atFootnote == true) {
@@ -521,10 +535,12 @@ fun TextReader(
                 Text("返回注号")
             }
         }
-        AnimatedVisibility(!immersive, enter = expandVertically(tween(180)), exit = shrinkVertically(tween(150))) {
+        AnimatedVisibility(!immersive,
+            enter = fadeIn(tween(enterMs)) + slideInVertically(tween(enterMs)) { if (motion.moves) it else 0 },
+            exit = fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs)) { if (motion.moves) it else 0 }) {
             Column {
                 if (readingLocation != null) {
-                    LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
                 } else HorizontalDivider()
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -585,16 +601,32 @@ fun TextReader(
                     }
                 }
             }
-            "contents" -> ReaderContents(visibleHeadings, siblings, visibleSection, activeChapter,
-                PaddingValues(start = 19.dp, end = 19.dp, bottom = 30.dp), ::jump) { chapter ->
-                sheet = ""
-                capture { openChapter(chapter) }
+            "contents" -> Column {
+                val place = location
+                if (place != null && !place.atFootnote) {
+                    var draft by remember { mutableStateOf<Float?>(null) }
+                    val percent = draft ?: place.progress.toFloat()
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("本章", style = MaterialTheme.typography.labelLarge)
+                        Slider(percent, { draft = it }, Modifier.weight(1f).semantics { contentDescription = "本章阅读进度" },
+                            valueRange = 0f..100f, onValueChangeFinished = {
+                                draft?.let { browser?.seekPercent(it.toInt()) }
+                                draft = null
+                            })
+                        Text("${percent.toInt()}%", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                ReaderContents(visibleHeadings, siblings, visibleSection, activeChapter,
+                    PaddingValues(start = 19.dp, end = 19.dp, bottom = 30.dp), ::jump) { chapter ->
+                    sheet = ""
+                    capture { openChapter(chapter) }
+                }
             }
             "appearance" -> Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 28.dp)) {
                 SectionTitle("阅读排版")
                 Text("轻点正文中间可隐藏或显示工具栏，返回键也可退出沉浸阅读。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                AppearanceOptions(model, preferences)
                 TypographyOptions(model, preferences)
             }
             else -> speaker?.let { voice ->

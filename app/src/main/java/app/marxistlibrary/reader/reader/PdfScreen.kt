@@ -71,6 +71,8 @@ internal fun PdfScreen(
     val context = LocalContext.current
     val colors = LocalReaderColors.current
     val settings by model.preferences.collectAsStateWithLifecycle()
+    val options = if (settings.motion.moves && android.animation.ValueAnimator.areAnimatorsEnabled()) settings.pdf
+        else settings.pdf.copy(animation = app.marxistlibrary.reader.settings.PdfAnimation.NONE)
     val title = route.title.ifBlank { page.title }
     val supportsEnhanced = remember { PdfWeb.supported() }
     var basic by rememberSaveable(file.path, route) { mutableStateOf(!supportsEnhanced) }
@@ -227,7 +229,7 @@ internal fun PdfScreen(
                     AndroidView(
                         factory = { ctx ->
                             PdfWeb(
-                                ctx, file, start, settings.pdf, colors,
+                                ctx, file, start, options, colors,
                                 onLocation = { position ->
                                     if (!basic && attempt == retry) moveTo(position)
                                 },
@@ -248,7 +250,7 @@ internal fun PdfScreen(
                             ).also { web = it }
                         },
                         modifier = Modifier.fillMaxSize(),
-                        update = { it.configure(settings.pdf, colors) },
+                        update = { it.configure(options, colors) },
                         onRelease = { released ->
                             if (web === released) web = null
                             released.close()

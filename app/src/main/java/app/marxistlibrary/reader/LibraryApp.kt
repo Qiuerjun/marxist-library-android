@@ -31,6 +31,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -98,9 +101,18 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val mirrors = app.mirrors
     val downloads = app.downloads
     val settings = app.settings
-    val preferences = settings.values.stateIn(viewModelScope, SharingStarted.Eagerly, ReadingSettings())
-    val catalog = app.database.library().homeCatalog()
-    val updates = app.database.library().updates()
+    private val loaded = MutableStateFlow(false)
+    val preferencesReady = loaded.asStateFlow()
+    val preferences = settings.values.onEach { loaded.value = true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ReadingSettings())
+    // Keep live results across short tab switches, then release them instead of showing stale rows on return.
+    private val whileBrowsing = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0)
+    val catalog = app.database.library().homeCatalog().stateIn(viewModelScope, whileBrowsing, emptyList())
+    val updates = app.database.library().updates().stateIn(viewModelScope, whileBrowsing, emptyList())
+    val catalogCount = archive.catalogCount.stateIn(viewModelScope, whileBrowsing, 0)
+    val recent = library.history.stateIn(viewModelScope, whileBrowsing, null)
+    val favorites = library.favorites.stateIn(viewModelScope, whileBrowsing, null)
+    val gridView = settings.gridView.stateIn(viewModelScope, whileBrowsing, false)
     internal val appUpdates by lazy { AppUpdates(application, viewModelScope) }
     private val notices = Channel<String>(Channel.BUFFERED)
     val messages = notices.receiveAsFlow()

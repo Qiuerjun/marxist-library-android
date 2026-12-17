@@ -17,7 +17,42 @@ import java.io.IOException
 private val Context.settingsStore by preferencesDataStore("library_preferences")
 
 enum class Appearance(val label: String) {
-    SYSTEM("跟随系统"), LIGHT("浅色"), PAPER("暖纸"), DARK("深色"), CUSTOM("自定")
+    SYSTEM("随应用"), LIGHT("米白"), PAPER("暖纸"), DARK("深色"), CUSTOM("自定"),
+    WHITE("纯白"), GREEN("竹青"), GRAY("冷灰"), BLACK("纯黑")
+}
+
+enum class DisplayMode(val label: String) {
+    SYSTEM("随系统"), LIGHT("浅色"), DARK("深色"), BLACK("纯黑")
+}
+
+enum class Accent(val label: String, val day: Long, val night: Long) {
+    RED("文库红", 0xFF962F32, 0xFFFFB3AC),
+    PINE("松柏绿", 0xFF136550, 0xFF88D8B8),
+    BLUE("墨蓝", 0xFF24578F, 0xFFA8CBFF),
+    AMBER("琥珀", 0xFF8C4D06, 0xFFFFBF78),
+    VIOLET("紫藤", 0xFF69418D, 0xFFE0B8FF),
+    SLATE("石墨", 0xFF495663, 0xFFC3CDDE)
+}
+
+enum class Motion(val label: String) {
+    SYSTEM("随系统"), FULL("完整"), REDUCED("减少"), OFF("关闭");
+
+    fun duration(ms: Int) = when (this) {
+        OFF -> 0
+        REDUCED -> minOf(100, ms)
+        FULL -> ms
+        SYSTEM -> ms * 9 / 10
+    }
+
+    val moves get() = this == FULL || this == SYSTEM
+}
+
+internal fun displayMode(saved: String?, legacy: Appearance): DisplayMode {
+    return DisplayMode.entries.find { it.name == saved } ?: when (legacy) {
+        Appearance.DARK, Appearance.BLACK -> DisplayMode.DARK
+        Appearance.SYSTEM -> DisplayMode.SYSTEM
+        else -> DisplayMode.LIGHT
+    }
 }
 
 enum class ReaderFont(val label: String) { SANS("黑体"), SERIF("宋体"), KAI("霞鹜文楷") }
@@ -46,6 +81,11 @@ data class PdfSettings(
 
 data class ReadingSettings(
     val appearance: Appearance = Appearance.SYSTEM,
+    val display: DisplayMode = DisplayMode.SYSTEM,
+    val accent: Accent = Accent.RED,
+    val dynamic: Boolean = false,
+    val contrast: Boolean = false,
+    val motion: Motion = Motion.SYSTEM,
     val coverStyle: CoverStyle = CoverStyle.SOURCE_IMAGE,
     val fontSize: Int = 18,
     val lineHeight: Int = 170,
@@ -72,6 +112,11 @@ data class ReadingSettings(
 class Settings(context: Context) {
     private val store = context.settingsStore
     private val appearance = stringPreferencesKey("appearance")
+    private val display = stringPreferencesKey("display_mode")
+    private val accent = stringPreferencesKey("accent")
+    private val dynamic = booleanPreferencesKey("dynamic_colors")
+    private val contrast = booleanPreferencesKey("high_contrast")
+    private val motion = stringPreferencesKey("motion")
     private val coverStyle = stringPreferencesKey("cover_style")
     private val fontSize = intPreferencesKey("font_size")
     private val lineHeight = intPreferencesKey("line_height")
@@ -104,8 +149,14 @@ class Settings(context: Context) {
     val values = store.data.catch { error ->
         if (error is IOException) emit(emptyPreferences()) else throw error
     }.map { saved ->
+        val paperChoice = Appearance.entries.find { it.name == saved[appearance] } ?: Appearance.SYSTEM
         ReadingSettings(
-            appearance = Appearance.entries.firstOrNull { it.name == saved[appearance] } ?: Appearance.SYSTEM,
+            appearance = paperChoice,
+            display = displayMode(saved[display], paperChoice),
+            accent = Accent.entries.find { it.name == saved[accent] } ?: Accent.RED,
+            dynamic = saved[dynamic] ?: false,
+            contrast = saved[contrast] ?: false,
+            motion = Motion.entries.find { it.name == saved[motion] } ?: Motion.SYSTEM,
             coverStyle = CoverStyle.entries.firstOrNull { it.name == saved[coverStyle] } ?: CoverStyle.SOURCE_IMAGE,
             fontSize = (saved[fontSize] ?: 18).coerceIn(12, 34),
             lineHeight = (saved[lineHeight] ?: 170).coerceIn(130, 230),
@@ -143,7 +194,22 @@ class Settings(context: Context) {
     internal suspend fun indexRevision() = indexVersion.first()
     internal suspend fun indexRevision(value: Int) = save(offlineIndexRevision, value)
 
-    suspend fun appearance(value: Appearance) = save(appearance, value.name)
+    suspend fun appearance(value: Appearance) {
+        store.edit {
+            // Freeze the old combined choice before the first independent paper change.
+            if (it[display] == null) it[display] = displayMode(null,
+                Appearance.entries.find { choice -> choice.name == it[appearance] } ?: Appearance.SYSTEM).name
+            it[appearance] = value.name
+        }
+    }
+    suspend fun display(value: DisplayMode) = save(display, value.name)
+    suspend fun accent(value: Accent) = store.edit {
+        it[accent] = value.name
+        it[dynamic] = false
+    }
+    suspend fun dynamic(value: Boolean) = save(dynamic, value)
+    suspend fun contrast(value: Boolean) = save(contrast, value)
+    suspend fun motion(value: Motion) = save(motion, value.name)
     suspend fun coverStyle(value: CoverStyle) = save(coverStyle, value.name)
     suspend fun fontSize(value: Int) = save(fontSize, value.coerceIn(12, 34))
     suspend fun lineHeight(value: Int) = save(lineHeight, value.coerceIn(130, 230))
@@ -195,4 +261,3 @@ class Settings(context: Context) {
         store.edit { it[key] = value }
     }
 }
-

@@ -1,6 +1,10 @@
 package app.marxistlibrary.reader.reader
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import app.marxistlibrary.reader.ui.LocalMotion
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -26,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,7 +76,7 @@ internal fun BasicPdfScreen(
     }
     var page by rememberSaveable(file.path) { mutableIntStateOf(start.page) }
     var offset by rememberSaveable(file.path) { mutableIntStateOf(start.offset) }
-    var scale by rememberSaveable { mutableStateOf(1f) }
+    var scale by rememberSaveable { mutableFloatStateOf(1f) }
     var jumping by rememberSaveable { mutableStateOf(false) }
     val book = publication?.getOrNull()
     val shownPage = book?.let { page.coerceIn(1, it.count) } ?: page
@@ -115,19 +120,26 @@ internal fun BasicPdfScreen(
                                 onPosition(PdfPosition(shownPage, offset))
                             }
                         }
+                        val motion = LocalMotion.current
+                        var drag by remember { mutableFloatStateOf(0f) }
+                        var dragging by remember { mutableStateOf(false) }
+                        val shift by animateFloatAsState(if (motion.moves) drag.coerceIn(-140f, 140f) * .52f else 0f,
+                            tween(if (dragging || !motion.moves) 0 else motion.duration(190)))
                         val horizontal = if (scale > 1f) Modifier.horizontalScroll(rememberScrollState())
                         else Modifier.pointerInput(shownPage, book?.count) {
-                            var drag = 0f
                             detectHorizontalDragGestures(
-                                onDragStart = { drag = 0f },
+                                onDragStart = { drag = 0f; dragging = true },
+                                onDragCancel = { drag = 0f; dragging = false },
                                 onDragEnd = {
                                     val threshold = minOf(48.dp.toPx(), size.width * 0.18f)
                                     if (drag < -threshold && shownPage < (book?.count ?: shownPage)) go(shownPage + 1)
                                     if (drag > threshold && shownPage > 1) go(shownPage - 1)
+                                    dragging = false
+                                    drag = 0f
                                 }
                             ) { _, amount -> drag += amount }
                         }
-                        Column(Modifier.fillMaxSize().then(horizontal).verticalScroll(scroll)) {
+                        Column(Modifier.fillMaxSize().graphicsLayer { translationX = shift }.then(horizontal).verticalScroll(scroll)) {
                             Image(image, "第 $shownPage 页", Modifier.requiredSize(width, height))
                         }
                     }

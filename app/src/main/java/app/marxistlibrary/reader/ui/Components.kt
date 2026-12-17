@@ -2,6 +2,13 @@ package app.marxistlibrary.reader.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -180,7 +186,15 @@ fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -
     TopAppBar(
         // Older WebViews can paint over earlier siblings while the first page is being laid out.
         modifier = Modifier.zIndex(1f),
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge) },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = if (back == null)
+            MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface),
+        title = {
+            Crossfade(title, animationSpec = tween(LocalMotion.current.duration(190))) { label ->
+                Text(label, maxLines = if (back == null) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    style = if (back == null && label != "文库") MaterialTheme.typography.headlineMedium
+                        else MaterialTheme.typography.titleLarge)
+            }
+        },
         navigationIcon = { if (back != null) IconAction(Glyph.BACK, "返回", action = back) },
         actions = { actions() }
     )
@@ -189,7 +203,7 @@ fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -
 @Composable
 fun SectionTitle(title: String, actionLabel: String? = null, action: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         if (actionLabel != null) TextButton(onClick = action) { Text(actionLabel) }
     }
 }
@@ -203,7 +217,7 @@ fun EntryRow(
         modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp).then(if (current) Modifier.semantics { selected = true } else Modifier),
         color = if (current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
     ) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             GlyphIcon(icon, color = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f)) {
@@ -223,7 +237,6 @@ fun EntryRow(
             GlyphIcon(Glyph.NEXT, size = 16.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -253,13 +266,20 @@ fun sourceCover(archive: Archive, path: String, page: OpenPage? = null, cachedOn
 fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = false, cover: ImageBitmap? = null) {
     val color = MaterialTheme.colorScheme
     Surface(
-        modifier = modifier, shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp, topStart = 7.dp, bottomStart = 7.dp),
+        modifier = modifier.shadow(4.dp, RoundedCornerShape(4.dp)).drawWithContent {
+            drawContent()
+            drawRect(Brush.horizontalGradient(
+                0f to Color.Black.copy(alpha = .18f), .045f to Color.White.copy(alpha = .14f),
+                .069f to Color.Black.copy(alpha = .12f), .09f to Color.Transparent, 1f to Color.Transparent
+            ))
+        }, shape = RoundedCornerShape(topEnd = 5.dp, bottomEnd = 5.dp, topStart = 2.dp, bottomStart = 2.dp),
         color = if (cover != null) color.surfaceContainerHigh else if (warm) color.secondaryContainer else color.primary,
         contentColor = if (warm) color.onSecondaryContainer else color.onPrimary
     ) {
         if (cover != null) {
             Image(cover, "原网页封面", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        } else Box {
+        } else BoxWithConstraints {
+            val letter = minOf(16.dp, maxWidth * .19f)
             Canvas(Modifier.fillMaxSize()) {
                 val line = if (warm) color.onSecondaryContainer else color.onPrimary
                 drawLine(line.copy(alpha = 0.7f), Offset(size.width * 0.16f, size.height * 0.13f),
@@ -271,9 +291,9 @@ fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = fals
             }
             // This decorative spine repeats the scalable title beside it. Keep its lettering above the rules.
             val density = LocalDensity.current
-            Text(title, Modifier.align(Alignment.TopStart).padding(start = 22.dp, top = 13.dp, end = 8.dp),
+            Text(title, Modifier.align(Alignment.TopStart).padding(start = maxWidth * .24f, top = maxHeight * .12f, end = maxWidth * .06f),
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif, lineBreak = LineBreak.Heading,
-                    fontSize = with(density) { 16.dp.toSp() }, lineHeight = with(density) { 20.dp.toSp() }),
+                    fontSize = with(density) { letter.toSp() }, lineHeight = with(density) { (letter * 1.25f).toSp() }),
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -284,6 +304,7 @@ fun MessagePanel(message: String, detail: String = "", action: String? = null, o
                  alternate: String? = null, onAlternate: () -> Unit = {}) {
     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(13.dp)) {
+        GlyphIcon(Glyph.BOOK, size = 38.dp, color = MaterialTheme.colorScheme.primary)
         Text(message, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (action != null) Button(onClick = onAction) { Text(action) }

@@ -81,8 +81,8 @@ a {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    html[data-ready] { transition: background-color .25s; }
-    html[data-ready] body, html[data-ready] table { transition: color .25s; }
+    html[data-ready] { transition: background-color var(--duration, .25s); }
+    html[data-ready] body, html[data-ready] table { transition: color var(--duration, .25s); }
 }
 
 html[data-paged] {
@@ -126,7 +126,7 @@ h1, h2, h3, .reader-chapter, .reader-heading {
 
 .reader-heading {
     display: block;
-    margin: 1em 0 .5em;
+    margin: .7em 0 .45em;
     font-size: 1.45em;
     font-weight: bold;
 }
@@ -146,7 +146,7 @@ h1, h2, h3, .reader-chapter, .reader-heading {
     line-height: 1.5;
 }
 
-.reader-subtitle { font-size: 1em; font-weight: normal; }
+.reader-subtitle { font-size: .96em; font-weight: normal; }
 .reader-date { font-size: .86em; }
 .reader-date[data-author]::before { content: attr(data-author); display: block; margin: .65em 0 .25em; }
 .reader-date summary { cursor: pointer; list-style: none; }
@@ -193,8 +193,9 @@ a[data-reader-footnote] {
     display: inline-block;
     min-width: 1.25em;
     padding: 0 .18em;
-    border: 1px solid var(--rule);
-    border-radius: .35em;
+    font-size: .82em;
+    font-weight: 600;
+    vertical-align: .18em;
     text-align: center;
     line-height: 1.35;
     text-decoration: none;

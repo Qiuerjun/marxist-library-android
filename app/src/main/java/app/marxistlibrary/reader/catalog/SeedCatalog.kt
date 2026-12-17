@@ -34,7 +34,9 @@ class SeedCatalog(context: Context, private val chinese: ChineseText) {
         }
     }
 
-    fun entries() = items.map(Item::entry).distinctBy(CatalogEntry::key)
+    private val entries by lazy { items.map(Item::entry).distinctBy(CatalogEntry::key) }
+
+    fun entries() = entries
 
     fun directoryLinks() = links
 

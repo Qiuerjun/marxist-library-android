@@ -27,6 +27,8 @@ import app.marxistlibrary.reader.LibraryApp
 import app.marxistlibrary.reader.LibraryDatabase
 import app.marxistlibrary.reader.MainActivity
 import app.marxistlibrary.reader.Paragraph
+import app.marxistlibrary.reader.ReadingPosition
+import app.marxistlibrary.reader.library.ReadingLibrary
 import app.marxistlibrary.reader.SavedPage
 import app.marxistlibrary.reader.catalog.Archive
 import app.marxistlibrary.reader.catalog.SeedCatalog
@@ -74,12 +76,14 @@ class DeviceRegression : Instrumentation() {
             "Room 1 to 4" to { migrate(1) },
             "Room 2 to 4" to { migrate(2) },
             "Room 3 to 4" to { migrate(3) },
+            "Shelf bulk actions preserve unselected items and bookmarks" to ::removeShelfItems,
             "Shared download search index" to { sharedDownload() },
             "Scoped and paged catalog search" to { scopedSearch() },
             "Wi-Fi constraint change keeps saved files" to ::wifiChange,
             "Selected mirror preserves offline revision" to ::mirrorPreview,
             "EPUB search and chapter anchor" to ::epubSearch,
             "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
+            "Settings toolbar and system back return one level at a time" to ::settingsNavigation,
             "WebView notes, highlights, search anchors and speech batches" to ::readerScript,
             "Anchored HTML keeps its position after recreation" to { recreateReader(epub = false) },
             "Anchored EPUB keeps its chapter and position after recreation" to { recreateReader(epub = true) },
@@ -148,6 +152,29 @@ class DeviceRegression : Instrumentation() {
             }
         } finally {
             targetContext.deleteDatabase(name)
+        }
+    }
+
+    private suspend fun removeShelfItems() {
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        try {
+            val library = ReadingLibrary(database)
+            val refs = (1..3).map { ArchiveRef("/chinese/sample$it.htm") }
+            refs.forEach { ref ->
+                val row = ReadingPosition(ref.path, ref.path, "示例", "a".repeat(64), "p1", "段落", 0, 1, 22)
+                library.save(row)
+                library.favorite(ref, "示例", "作者", true)
+                library.addMark(row)
+            }
+            library.removeShelfItems(refs.take(2).map { it.key }.toSet(), favorites = true)
+            check(library.favorites.first().single().path == refs.last().path)
+            check(library.history.first().size == 3)
+            library.removeShelfItems(refs.takeLast(2).map { it.path }.toSet(), favorites = false)
+            check(library.history.first().single().edition == refs.first().path)
+            check(library.favorites.first().single().path == refs.last().path)
+            check(library.bookmarks.first().size == 3)
+        } finally {
+            database.close()
         }
     }
 
@@ -324,6 +351,30 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
+    private suspend fun settingsNavigation() {
+        val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        fun tap(bounds: Rect) {
+            val command = "input tap ${bounds.centerX()} ${bounds.centerY()}"
+            ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+        }
+        try {
+            tap(awaitControl("设置"))
+            awaitControl("显示与阅读", text = true)
+            delay(500)
+            tap(awaitControl("应用外观", text = true))
+            awaitControl("显示模式", text = true)
+            delay(500)
+            tap(awaitControl("返回"))
+            awaitControl("显示与阅读", text = true)
+            delay(500)
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitControl("设置")
+        } finally {
+            runOnMainSync { activity.finish() }
+            waitForIdleSync()
+        }
+    }
+
     private suspend fun readerScript() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val ready = CompletableDeferred<ReaderWeb>()
@@ -350,6 +401,18 @@ class DeviceRegression : Instrumentation() {
                     ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
             val view = withTimeout(15_000) { ready.await() }
+            // Both the native typography preview and the offline WebView must resolve the bundled font.
+            val face = android.graphics.Typeface.createFromAsset(targetContext.assets, "fonts/LXGWWenKaiLite-Regular.ttf")
+            check(Paint().apply { typeface = face }.hasGlyph("文"))
+            javascript(view, """
+                document.fonts.load('18px WenKai', '文').then(function (faces) {
+                    window.wenkaiLoaded = faces.length > 0 && faces[0].status === 'loaded';
+                }, function () { window.wenkaiLoaded = false; });
+            """.trimIndent())
+            withTimeout(15_000) {
+                while (javascript(view, "typeof window.wenkaiLoaded === 'boolean'") != "true") delay(100)
+            }
+            check(javascript(view, "window.wenkaiLoaded") == "true") { "Bundled WenKai font failed to load" }
             check(javascript(view, """
                 (function () {
                     var trail = document.querySelector('details.reader-trail');
@@ -491,6 +554,20 @@ class DeviceRegression : Instrumentation() {
             delay(650)
             val distance = javascript(first, "scrollX / document.documentElement.clientWidth")
             check(distance.toDouble() in 0.98..1.02) { "One swipe moved $distance pages" }
+            val shortDrag = "input swipe ${area.centerX()} $y ${area.centerX() - area.width() / 15} $y 430"
+            ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(shortDrag)).use { it.readBytes() }
+            delay(650)
+            val restored = javascript(first, "scrollX / document.documentElement.clientWidth")
+            check(restored.toDouble() in 0.98..1.02) { "Short drag did not return to the original page: $restored" }
+            // Paging back should return to the first page of the same document.
+            swipe(area.left + area.width() / 5, y, area.right - area.width() / 5, y)
+            delay(650)
+            check(javascript(first, "scrollX / document.documentElement.clientWidth").toDouble() in 0.0..0.02) {
+                "Right swipe left the document or did not turn back a page"
+            }
+            checkReaderToolbar()
+            check(javascript(first, "window.archiveReader.seekPercent(100); window.archiveReader.position().progress") == "100")
+            check(javascript(first, "window.archiveReader.seekPercent(0); window.archiveReader.position().progress") == "0")
             app.settings.paged(false)
             withTimeout(5_000) {
                 while (javascript(first, "document.documentElement.hasAttribute('data-paged')") != "false") delay(100)
@@ -694,26 +771,28 @@ class DeviceRegression : Instrumentation() {
 
     private fun awaitPage(number: Int): Rect = awaitControl("第 $number 页")
 
-    private fun awaitControl(label: String): Rect {
+    private fun awaitControl(label: String, text: Boolean = false): Rect {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
             val root = uiAutomation.rootInActiveWindow
             if (root?.packageName == targetContext.packageName) {
-                accessible(root, label)?.let { return Rect().also(it::getBoundsInScreen) }
+                accessible(root, label, text)?.let { return Rect().also(it::getBoundsInScreen) }
             }
             SystemClock.sleep(150)
         }
         error("Control did not become visible: $label")
     }
 
-    private fun accessible(node: AccessibilityNodeInfo?, label: String): AccessibilityNodeInfo? {
+    private fun accessible(node: AccessibilityNodeInfo?, label: String, text: Boolean = false): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.contentDescription?.toString() == label && node.isVisibleToUser) {
+        val matches = if (text) node.text?.lines()?.any { it.trim() == label } == true
+            else node.contentDescription?.toString() == label
+        if (matches && node.isVisibleToUser) {
             return node
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            accessible(child, label)?.let { return it }
+            accessible(child, label, text)?.let { return it }
         }
         return null
     }

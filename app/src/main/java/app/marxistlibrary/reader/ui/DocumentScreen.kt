@@ -27,9 +27,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.scale
@@ -41,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,7 +102,7 @@ fun DocumentScreen(
         }
         return
     }
-    var reload by rememberSaveable(route) { mutableStateOf(0) }
+    var reload by rememberSaveable(route) { mutableIntStateOf(0) }
     var selectedSource by rememberSaveable(route) { mutableStateOf(route.sourceOverride) }
     var sourcePicker by rememberSaveable(route) { mutableStateOf(false) }
     val sources by model.mirrors.sources.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -337,25 +341,29 @@ private fun DirectoryPage(
     val shown = page.chapters.filter { it.title.contains(filter.trim(), ignoreCase = true) }
     val downloadable = page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) }
     val chosen = if (selectionMode && page.details.downloadsAllowed) selectedChapters(downloadable, selected) else null
+    val haptic = LocalHapticFeedback.current
+    val motion = LocalMotion.current
     val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (trail.isNotEmpty()) DirectoryBreadcrumbs(trail, title, openAncestor)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                BookCover(title, Modifier.size(width = 89.dp, height = 110.dp), warm = true, cover = cover)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(title, style = MaterialTheme.typography.headlineMedium)
-                    if (author.isNotBlank()) Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(if (page.digest.isBlank()) "本机目录 · ${page.chapters.size} 个条目" else "${page.chapters.size} 个条目",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (origin.isNotBlank()) Text(origin, style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    BookCover(title, Modifier.size(width = 86.dp, height = 118.dp).sharedCover(page.ref.path), warm = true, cover = cover)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(title, style = MaterialTheme.typography.headlineMedium)
+                        if (author.isNotBlank()) Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (page.digest.isBlank()) "本机目录 · ${page.chapters.size} 个条目" else "${page.chapters.size} 个条目",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (origin.isNotBlank()) Text(origin, style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
-                val size by animateFloatAsState(if (favorite) 1.12f else 1f, tween(180))
-                val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(180))
-                TextButton(onClick = toggleFavorite) {
+                val size by animateFloatAsState(if (favorite && motion.moves) 1.16f else 1f, tween(motion.duration(230)))
+                val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(motion.duration(220)))
+                TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggleFavorite() }) {
                     Box(Modifier.scale(size)) { GlyphIcon(if (favorite) Glyph.SAVED else Glyph.MARK, size = 18.dp, color = tint) }
                     Text(if (favorite) "取消收藏" else "收藏", Modifier.padding(start = 5.dp))
                 }
@@ -397,26 +405,27 @@ private fun DirectoryPage(
                 if (wide) {
                     LazyColumn(Modifier.width(335.dp), contentPadding = PaddingValues(20.dp)) { item { details() } }
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     if (!wide) item("details") { details() }
                     item("filter") { search() }
                     items(shown, key = { it.ref.key }) { chapter ->
-                        val format = ArchiveMarkup.externalFormat(chapter.ref.path)
-                        if (format != null) {
-                            EntryRow(chapter.title, "$format · 在浏览器打开", Glyph.LINK) { openChapter(chapter) }
-                        } else if (selectionMode) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = chapter.ref.key in selected, onCheckedChange = { checked ->
-                                    selected = if (checked) selected + chapter.ref.key else selected - chapter.ref.key
-                                })
-                                Box(Modifier.weight(1f)) {
-                                    EntryRow(chapter.title) { openChapter(chapter) }
+                        Column(if (motion.moves) Modifier.animateItem() else Modifier) {
+                            val format = ArchiveMarkup.externalFormat(chapter.ref.path)
+                            if (format != null) {
+                                EntryRow(chapter.title, "$format · 在浏览器打开", Glyph.LINK) { openChapter(chapter) }
+                            } else if (selectionMode) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = chapter.ref.key in selected, onCheckedChange = { checked ->
+                                        selected = if (checked) selected + chapter.ref.key else selected - chapter.ref.key
+                                    })
+                                    Box(Modifier.weight(1f)) {
+                                        EntryRow(chapter.title) { openChapter(chapter) }
+                                    }
                                 }
-                            }
-                        } else EntryRow(chapter.title) { openChapter(chapter) }
+                            } else EntryRow(chapter.title) { openChapter(chapter) }
+                        }
                     }
                     if (shown.isEmpty()) item {
-                        HorizontalDivider()
                         Text(if (filter.isBlank()) "站方未提供可识别的子目录" else "目录中没有匹配项")
                     }
                 }

@@ -1,16 +1,59 @@
 <p align="center">
-  <img src="design/launcher-icon.png" width="112" height="112" alt="中文马克思主义文库应用图标">
+  <img src="design/launcher-icon.png" width="96" height="96" alt="中文马克思主义文库应用图标">
 </p>
 
 <h1 align="center">中文马克思主义文库</h1>
 
-<p align="center">独立维护的原生 Android 阅读客户端，支持 HTML、PDF 和 EPUB。</p>
+<p align="center">
+  <a href="https://github.com/Qiuerjun/marxist-library-android/releases/latest"><img src="https://img.shields.io/github/v/release/Qiuerjun/marxist-library-android?label=%E6%AD%A3%E5%BC%8F%E7%89%88&amp;color=9B3035" alt="最新正式版"></a>
+  <a href="#构建与安装"><img src="https://img.shields.io/badge/Android-8.0%2B-38765A?logo=android&amp;logoColor=white" alt="最低支持 Android 8.0"></a>
+  <a href="https://github.com/Qiuerjun/marxist-library-android/releases"><img src="https://img.shields.io/github/downloads/Qiuerjun/marxist-library-android/total?label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&amp;color=376893" alt="GitHub 发行附件累计下载次数"></a>
+  <a href="https://github.com/Qiuerjun/marxist-library-android/commits/main/"><img src="https://img.shields.io/github/last-commit/Qiuerjun/marxist-library-android/main?label=%E6%9C%80%E8%BF%91%E6%8F%90%E4%BA%A4&amp;color=745887" alt="main 分支最近提交"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-%E9%9D%9E%E5%95%86%E4%B8%9A%E4%BD%BF%E7%94%A8-926128" alt="项目许可限非商业使用"></a>
+</p>
 
-应用内置基础书目，首次启动即可浏览。联网后可同步目录并从文库主站或镜像打开正文，也可按章或整册下载。收藏、书签、笔记和阅读进度保存在设备上。 [中文马克思主义文库](https://www.marxists.org/chinese/)
+<p align="center">
+  独立维护的 Android 文献阅读客户端<br>
+  支持 HTML、PDF 和 EPUB，可离线阅读。
+</p>
 
-[功能与使用](#功能与使用) · [构建与安装](#构建与安装) · [技术栈](#技术栈) · [项目架构](#项目架构) · [目录结构](#目录结构) · [测试与贡献](#测试与贡献) · [内容来源与许可](#内容来源与许可) · [免责声明](#免责声明)
+<p align="center">
+  <strong><a href="https://github.com/Qiuerjun/marxist-library-android/releases/latest">下载 APK</a></strong> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/Qiuerjun/marxist-library-android/issues">反馈问题</a>
+</p>
 
-接手项目时，从贡献约定和维护流程开始。版本变更和已验证的设备覆盖分别见更新日志和验收报告。 [贡献约定](AGENTS.md) · [开发维护](开发文档.md#接手项目) · [更新日志](CHANGELOG.md) · [验收报告](测试报告.md)
+## 界面预览
+
+<p align="center">
+  <a href="design/screenshots/library.png"><img src="design/screenshots/library.png" width="31%" alt="文库首页，按作者、经典或专题浏览文献"></a>
+  <a href="design/screenshots/reader.png"><img src="design/screenshots/reader.png" width="31%" alt="《哥达纲领批判》正文、阅读进度和底部工具栏"></a>
+  <a href="design/screenshots/themes.png"><img src="design/screenshots/themes.png" width="31%" alt="深色模式下的阅读主题和纸张预览"></a>
+</p>
+
+<p align="center">文库首页 · 正文阅读 · 夜间主题</p>
+
+<details>
+<summary>查看更多截图 · 搜索筛选、个人书架与文楷排版</summary>
+
+<p align="center">
+  <a href="design/screenshots/filters.png"><img src="design/screenshots/filters.png" width="31%" alt="按作者、文集与文献类型筛选搜索结果"></a>
+  <a href="design/screenshots/shelf.png"><img src="design/screenshots/shelf.png" width="31%" alt="书架中的最近阅读记录与章节进度"></a>
+  <a href="design/screenshots/typography.png"><img src="design/screenshots/typography.png" width="31%" alt="阅读排版中的霞鹜文楷和横向分页选项"></a>
+</p>
+
+</details>
+
+截图来自 1.3.0 开发期间的测试版本，点击可查看原图。正式版的界面和功能以[发行说明](https://github.com/Qiuerjun/marxist-library-android/releases/latest)为准。
+
+## 快速上手
+
+1. **安装**　使用 Android 8.0 或更高版本，在[最新发行版](https://github.com/Qiuerjun/marxist-library-android/releases/latest)的 **Assets** 中下载 `MarxistLibrary-版本号.apk`，打开文件完成安装。
+2. **找书**　首次启动即可浏览内置书目。试试在「搜索」输入「国家与革命」，打开目录，选择章节。正文首次加载需要联网。
+3. **离线阅读**　在文集页下载所选章节或整册，之后从「书架 → 下载」打开。收藏、书签、笔记和阅读进度保存在本机，无需注册。
+
+[功能与使用](#功能与使用) · [构建与安装](#构建与安装) · [技术栈](#技术栈) · [项目架构](#项目架构) · [代码导航](#代码导航) · [测试与贡献](#测试与贡献) · [内容来源与许可](#内容来源与许可) · [免责声明](#免责声明)
 
 ## 功能与使用
 
@@ -23,18 +66,27 @@
 | 下载与离线 | 支持选章或整册下载、仅 Wi-Fi、暂停、继续、取消和重试。已下载的 HTML 正文可离线搜索，结果可跳到匹配段落。 |
 | 书架与朗读 | 收藏、书签、最近阅读、高亮和批注。书架显示文献与记录类型，支持书架备份与 Markdown 笔记导出。文本朗读使用设备的中文语音，引擎提供本地语音时可离线使用。 |
 
-### 常用操作
+### 书目、搜索与下载
 
 1. 在「文库」同步目录，或在「搜索」输入作品名和作者。要查已下载的 HTML 正文，可切换到离线正文搜索。在目录页点「原网页」，或在阅读菜单选「打开原网页」，即可在应用内查看来源。网页工具栏提供「在浏览器中打开」。
-2. 在「设置 → 内容来源」检测镜像。响应时间取中文首页，达到 2.5 秒时显示「响应较慢」。自动模式优先主站，超时或缺页时会尝试其他来源。在文献页的「内容来源与刷新」可以查看实际来源、从指定镜像获取或切回已有离线副本。
-3. 在文集页下载全部或所选章节，也可在大附件加载时转入后台下载。在「书架 → 下载」查看进度或打开已保存的章节。变更「仅 Wi-Fi 下载」会重新调度排队任务。
-4. PDF 的「阅读设置」可切换排列方式和翻页动画。增强模式渲染异常时，可重试或切换到「基础阅读」，两种模式共用页码。在带目录的 PDF 里可直接跳转，也可以点击底部页码输入目标页。
-5. 在「设置 → 备份与导出」用系统文件选择器导出明文 JSON 书架备份。导入会合并收藏、书签及其高亮与批注、阅读进度，同一条记录保留较新的内容。下载文件和偏好另存于应用本地，书架备份的范围限于阅读记录。
-6. 在「设置 → 关于」可离线查看项目许可证和免责声明，也可打开项目主页及文库站方条款。
-7. 轻点 HTML 或 EPUB 正文中间可切换阅读工具。打开「排版」可分别启用「点按两侧翻屏」和「上滑隐藏工具栏」。两项默认关闭。续读卡片显示当前篇章的阅读百分比。排版可切换连续滚动与横向分页，选择内置的[霞鹜文楷精简版](https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530)（[OFL 许可](app/src/main/assets/fonts/OFL.txt)），或启用沉浸阅读信息。
-8. 「书架 → 收藏」和「最近阅读」可通过顶栏图标切换封面或列表。封面视图只加载本地已有图片，缺图时显示文字封面。
-9. 首页新增经典和最近阅读入口，部分作者使用[矢量侧影](design/portraits/README.md)。搜索页的本机搜索历史默认关闭，开启后最多保留十条。关闭时清除已保存的关键词。
-7. 在「设置 → 关于 → 检查应用更新」查看 GitHub 最新正式发布。有新版时，可下载后由 Android 确认安装，也可打开 GitHub 发布页。
+2. 首页提供经典和最近阅读入口，部分作者使用[矢量侧影](design/portraits/README.md)。搜索框右侧的「筛选」可限定作者、文集和书目类型。「设置 → 本机搜索历史」默认关闭，开启后最多保留十条。关闭时清除已保存的关键词。
+3. 在「设置 → 内容来源」检测镜像。响应时间取中文首页，达到 2.5 秒时显示「响应较慢」。自动模式优先主站，超时或缺页时会尝试其他来源。在文献页的「内容来源与刷新」可以查看实际来源、从指定镜像获取或切回已有离线副本。
+4. 在文集页下载全部或所选章节，也可在大附件加载时转入后台下载。在「书架 → 下载」查看进度或打开已保存的章节。变更「仅 Wi-Fi 下载」会重新调度排队任务。
+
+### 正文、排版与外观
+
+1. 轻点 HTML 或 EPUB 正文中间可切换阅读工具。打开「目录」可拖动进度滑块跳转。打开「排版」可切换连续滚动与横向分页，选择内置的[霞鹜文楷精简版](https://github.com/lxgw/LxgwWenKai-Lite/releases/tag/v1.530)（[OFL 许可](app/src/main/assets/fonts/OFL.txt)），或启用沉浸阅读信息。「点按两侧翻屏」和「上滑隐藏工具栏」默认关闭。
+2. PDF 的「阅读设置」可切换排列方式和翻页动画。增强模式渲染异常时，可重试或切换到「基础阅读」，两种模式共用页码。在带目录的 PDF 里可直接跳转，也可以点击底部页码输入目标页。
+3. 「设置 → 应用外观」可切换浅色、深色、纯黑、六种主题色、增强对比度和动态效果。Android 12 起可开启壁纸取色，重新选择内置颜色会退出壁纸取色。在「设置 → 阅读排版」单独设置阅读纸张和字体，正文也能从「主题」切换纸张。选择「随应用」会跟随应用的明暗模式。
+4. 底部导航按入口顺序水平切换页面。打开设置子页或文献目录时，新页面从右侧进入。通过顶部返回按钮或系统返回回到上一级。若偏好简短过渡或直接切换，可在「设置 → 应用外观 → 动态效果」选择「减少」或「关闭」。
+
+### 书架、备份与更新
+
+1. 「书架 → 收藏」和「最近阅读」可通过顶栏图标切换封面或列表。封面视图只加载本地已有图片，缺图时显示文字封面。首页续读卡片显示当前篇章的阅读百分比。
+2. 长按书架的收藏或最近阅读项进入多选，确认后批量移除。移除最近阅读也会清除对应进度，书签、笔记和下载保留。
+3. 在「设置 → 备份与导出」用系统文件选择器导出明文 JSON 书架备份。导入会合并收藏、书签及其高亮与批注、阅读进度，同一条记录保留较新的内容。下载文件和偏好另存于应用本地，书架备份的范围限于阅读记录。
+4. 在「设置 → 关于 → 检查应用更新」查看 GitHub 最新正式发布。有新版时，可下载后由 Android 确认安装，也可打开 GitHub 发布页。
+5. 在「设置 → 关于」可离线查看项目许可证和免责声明，也可打开项目主页及文库站方条款。
 
 ## 构建与安装
 
@@ -158,6 +210,8 @@ flowchart TB
 │           ├── GitHubReleasesTest.kt               # 检验版本识别、发布资源选择和下载校验
 │           └── PdfFileTest.kt                      # 检验 PDF 字节区间读取、位置兼容和进度计算
 ├── design/                                         # 项目的设计资源
+│   ├── portraits/                                  # 首页作者侧影与来源说明
+│   ├── screenshots/                                # README 界面预览，未打包进 APK
 │   └── launcher-icon.png                           # README 展示的应用图标
 ├── gradle/                                         # Gradle Wrapper 与集中依赖配置
 │   ├── libs.versions.toml                          # 集中声明 Gradle 插件和依赖版本
@@ -211,11 +265,13 @@ flowchart TB
 
 ## 测试与贡献
 
+[贡献约定](AGENTS.md) · [开发维护](开发文档.md#接手项目) · [目录结构](#目录结构) · [验收报告](测试报告.md)
+
 `testDebugUnitTest` 覆盖链接归一化、正文与脚注解析、镜像状态、中文检索词、附件续传、PDF 文件区间读取和 GitHub 更新检查。`lintDebug` 运行 Android 静态检查。结果分别位于 `app/build/reports/tests/testDebugUnitTest/index.html` 和 `app/build/reports/lint-results-debug.html`。 [测试源码](app/src/test/)
 
-1.2.0 的验收覆盖 Android 11 的旧版 WebView、历史数据库迁移、共享下载索引、EPUB 搜索和 PDF 翻页。报告也保留了 Android 17 上对《资本论》《共产党宣言》《毛泽东选集》和《列宁全集》等文献的测试记录。 [验收报告](测试报告.md)
+1.3.0 开发期间在 Android 11 和 Android 17 模拟器上验证了设置页返回、书架批量操作、HTML 和 EPUB 分页与续读、PDF 阅读及历史数据库迁移。具体环境和测试范围见[验收报告](测试报告.md)。
 
-欢迎提交 Issue 或 Pull Request。反馈阅读问题时请附上原文链接、章节或页码、App 版本、Android 版本和复现步骤。PDF 问题可补充系统 WebView 版本以及所用的增强或基础模式。镜像或下载问题可补充所选来源、检测状态及网络类型。
+欢迎[提交 Issue](https://github.com/Qiuerjun/marxist-library-android/issues) 或 Pull Request。反馈阅读问题时请附上原文链接、章节或页码、App 版本、Android 版本和复现步骤。PDF 问题可补充系统 WebView 版本以及所用的增强或基础模式。镜像或下载问题可补充所选来源、检测状态及网络类型。
 
 修改阅读器时，可用一篇带注释的 HTML、文字版 PDF 和扫描版 PDF 验证排版、导航和恢复进度。修改下载时，可同时检查断网后继续、离线打开和缓存清理。改动 Room 表结构时，请一并检查已有数据库的迁移和导出结构。 [更新日志](CHANGELOG.md) · [开发文档](开发文档.md)
 

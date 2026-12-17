@@ -1,11 +1,20 @@
 package app.marxistlibrary.reader.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.material3.Switch
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.style.TextOverflow
 import app.marxistlibrary.reader.catalog.PageFormat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +60,7 @@ import kotlinx.coroutines.delay
 
 private const val ResultsPerPage = 60
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     model: LibraryModel, open: (DocumentRoute) -> Unit, settings: () -> Unit,
@@ -65,11 +75,10 @@ fun SearchScreen(
     var collection by rememberSaveable(initialCollection) { mutableStateOf(initialCollection) }
     var collectionTitle by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
     var filter by rememberSaveable { mutableStateOf("") }
-    val catalogCount by model.archive.catalogCount.collectAsStateWithLifecycle(initialValue = 0)
-    val indexedCount by model.archive.indexedDocumentCount.collectAsStateWithLifecycle(initialValue = 0)
-    val indexVersion by model.settings.indexVersion.collectAsStateWithLifecycle(initialValue = 0)
-    val revision = if (body) indexVersion else 0
-    val coverage = if (body) indexedCount else catalogCount
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    val revision = if (body) model.settings.indexVersion.collectAsStateWithLifecycle(initialValue = 0).value else 0
+    val coverage = if (body) model.archive.indexedDocumentCount.collectAsStateWithLifecycle(initialValue = 0).value
+        else model.catalogCount.collectAsStateWithLifecycle().value
     val kind = if (body) null else format
     fun submit() {
         focus.clearFocus()
@@ -112,48 +121,61 @@ fun SearchScreen(
             }
         }
     }
+    val applied = listOfNotNull(author.ifBlank { null }, collectionTitle.ifBlank { null }, kind?.label)
     val next = if (body) paragraphs.size > ResultsPerPage else entries.size > (page + 1) * ResultsPerPage
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Toolbar("搜索", back) { IconAction(Glyph.SETTINGS, "设置", action = settings) }
-        LazyColumn(Modifier.weight(1f), state = if (working) loadingScroll else scroll,
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 5.dp)) {
+        LazyColumn(Modifier.weight(1f).reveal(body to page, if (body) 1 else -1), state = if (working) loadingScroll else scroll,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             item("query") {
                 OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
-                    shape = RoundedCornerShape(12.dp), label = { Text("作者、作品或关键字") }, leadingIcon = { GlyphIcon(Glyph.FIND) },
-                    trailingIcon = { if (query.isNotBlank()) IconAction(Glyph.CLOSE, "清空搜索") { query = "" } }, singleLine = true)
-                Row(Modifier.padding(vertical = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !body, onClick = { body = false }, label = { Text("书目") })
-                    FilterChip(selected = body, onClick = { body = true }, label = { Text("离线正文") })
-                    AssistChip(onClick = {
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(28.dp), placeholder = { Text("作者、作品或关键词", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { GlyphIcon(Glyph.FIND, color = MaterialTheme.colorScheme.primary) },
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (query.isNotBlank()) IconAction(Glyph.CLOSE, "清空搜索") { query = "" }
+                            TextButton(onClick = { focus.clearFocus(); showFilters = true }) {
+                                Text(if (applied.isEmpty()) "筛选" else "筛选 ${applied.size}")
+                            }
+                        }
+                    }, singleLine = true)
+                Spacer(Modifier.height(6.dp))
+                LibraryTabs(listOf("书目", "离线正文", "在线 ↗"), if (body) "离线正文" else "书目") { tab ->
+                    if (tab == "在线 ↗") {
                         if (!openWebsite(context, "https://www.marxists.org/chinese/search/index.html")) {
                             model.notice("找不到可打开链接的浏览器")
                         }
-                    }, label = { Text("站内在线搜索") }, trailingIcon = { GlyphIcon(Glyph.LINK, size = 16.dp) })
+                    } else body = tab == "离线正文"
                 }
             }
             item("scope") {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = author.isNotEmpty(), onClick = { filter = "author" },
-                        label = { Text(author.ifBlank { "按作者" }, maxLines = 1) })
-                    FilterChip(selected = collection.isNotEmpty(), onClick = { filter = "collection" },
-                        label = { Text(collectionTitle.ifBlank { "按文集" }, maxLines = 1) })
+                if (applied.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (author.isNotEmpty()) AssistChip({ author = "" }, { Text("$author ×") })
+                    if (collection.isNotEmpty()) AssistChip({ collection = ""; collectionTitle = "" }, { Text("$collectionTitle ×") })
+                    if (kind != null) AssistChip({ format = null }, { Text("${kind.label} ×") })
                 }
-                if (!body) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PageFormat.entries.forEach { type ->
-                        FilterChip(format == type, { format = if (format == type) null else type }, { Text(type.label) })
-                    }
-                }
-                Text(if (body) "全库已有 $indexedCount 篇离线正文索引" else "全库已收录 $catalogCount 条书目",
+                Text(if (body) "全库已有 $coverage 篇离线正文索引" else "全库已收录 $coverage 条书目", Modifier.padding(vertical = 10.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             when {
                 needsTerm -> item { MessagePanel("请输入至少两个连续汉字或一个完整单词", "单个汉字可在阅读器内查找") }
                 !active && body -> item { MessagePanel("搜索离线正文", "输入至少两个连续汉字或一个完整单词") }
                 !active -> item { SearchSuggestions(model, open) { query = it } }
-                working -> item { LoadingPanel(if (body) "正在搜索离线正文" else "正在搜索文库目录") }
+                working -> item {
+                    LoadingPanel(if (body) "正在搜索离线正文" else "正在搜索文库目录")
+                    repeat(3) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Spacer(Modifier.fillMaxWidth(.68f).height(18.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)))
+                            Spacer(Modifier.width(108.dp).height(12.dp).background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)))
+                        }
+                    }
+                }
                 failure -> item { MessagePanel("搜索暂时无法完成", "可修改关键词或搜索范围后重试") }
                 body && paragraphs.isEmpty() -> item { MessagePanel("未找到正文结果", "可调整关键词或筛选范围") }
                 !body && entries.isEmpty() -> item { MessagePanel("未找到书目", "可同步更多目录，或打开站内在线搜索") }
@@ -181,6 +203,30 @@ fun SearchScreen(
             }
         }
     }
+    if (showFilters && filter.isEmpty()) ModalBottomSheet(
+        onDismissRequest = { showFilters = false },
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            SectionTitle("筛选范围", "重置") {
+                author = ""
+                collection = ""
+                collectionTitle = ""
+                format = null
+            }
+            EntryRow("按作者", author.ifBlank { "全部作者" }, Glyph.FIND) { filter = "author" }
+            EntryRow("按文集", collectionTitle.ifBlank { "全部文集" }, Glyph.SHELF) { filter = "collection" }
+            if (!body) {
+                SectionTitle("文献类型")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PageFormat.entries.forEach { type ->
+                        FilterChip(format == type, { format = if (format == type) null else type }, { Text(type.label) })
+                    }
+                }
+            }
+            androidx.compose.material3.Button({ showFilters = false }, Modifier.fillMaxWidth()) { Text("查看结果") }
+        }
+    }
     if (filter.isNotEmpty()) SearchFilter(model, filter == "author", { filter = "" }) { path, title ->
         if (filter == "author") author = title else {
             collection = path
@@ -192,25 +238,27 @@ fun SearchScreen(
 
 @Composable
 private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit, search: (String) -> Unit) {
-    val recent by model.library.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val recent = model.recent.collectAsStateWithLifecycle().value.orEmpty()
     val seeds = remember(model) { model.archive.seedEntries() }
     val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("本机搜索历史", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        if (history.second.isNotEmpty()) TextButton(onClick = { model.action { model.settings.clearSearches() } }) { Text("清空") }
-        Switch(history.first, { enabled -> model.action { model.settings.keepSearches(enabled) } })
-    }
-    Text("只保存最近 10 条提交或打开结果的搜索，关闭即清空。", style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (history.first) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        history.second.forEach { term -> AssistChip(onClick = { search(term) }, label = { Text(term.take(18)) }) }
-    }
-    SectionTitle("按作者搜索")
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        seeds.filter { it.category == "作者" }.take(6).forEach { entry ->
-            AssistChip(onClick = { search(entry.title) }, label = { Text(entry.title) })
+    if (history.first && history.second.isNotEmpty()) {
+        SectionTitle("最近搜索", "清空") { model.action { model.settings.clearSearches() } }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            history.second.forEach { term ->
+                AssistChip(onClick = { search(term) }, label = { Text(term.take(18)) })
+            }
         }
     }
+    SectionTitle("常用作者")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        seeds.filter { it.category == "作者" }.take(6).forEach { entry ->
+            Surface(onClick = { search(entry.title) }, shape = RoundedCornerShape(10.dp)) {
+                Text(entry.title, Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 14.dp),
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
     if (recent.isNotEmpty()) {
         SectionTitle("最近阅读")
         recent.take(3).forEach { position ->

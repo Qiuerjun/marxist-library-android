@@ -82,10 +82,10 @@ private fun EpubScreen(
         value = withContext(Dispatchers.IO) { runCatching { EpubBook.open(file) } }
     }
     val book = publication?.getOrNull()
-    var index by rememberSaveable(file.path) { mutableStateOf(-1) }
+    var index by rememberSaveable(file.path) { mutableIntStateOf(-1) }
     var wanted by rememberSaveable(file.path) { mutableStateOf("") }
     var quote by rememberSaveable(file.path) { mutableStateOf("") }
-    var offset by rememberSaveable(file.path) { mutableStateOf(0) }
+    var offset by rememberSaveable(file.path) { mutableIntStateOf(0) }
     var showSearch by rememberSaveable(file.path) { mutableStateOf(false) }
     var seek by rememberSaveable(file.path) { mutableIntStateOf(0) }
     LaunchedEffect(book, route) {

@@ -1,6 +1,18 @@
 package app.marxistlibrary.reader.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import java.time.LocalDate
+import java.time.ZoneId
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -53,28 +65,51 @@ import java.time.Instant
 
 @Composable
 fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) -> Unit, settings: () -> Unit) {
-    val favorites by model.library.favorites.collectAsStateWithLifecycle(initialValue = null)
-    val recent by model.library.history.collectAsStateWithLifecycle(initialValue = null)
-    val marks by model.library.bookmarks.collectAsStateWithLifecycle(initialValue = null)
-    val downloads by model.downloads.tasks.collectAsStateWithLifecycle(initialValue = null)
-    val transfers by model.downloads.transfers.collectAsStateWithLifecycle()
     val tabs = listOf("收藏", "书签与笔记", "最近阅读", "下载")
     var selected by rememberSaveable { mutableStateOf(tabs.first()) }
+    var direction by remember { mutableStateOf(0) }
+    val books = selected == "收藏" || selected == "最近阅读"
+    val favorites = if (selected == "收藏") model.favorites.collectAsStateWithLifecycle().value else null
+    val recent = if (books) model.recent.collectAsStateWithLifecycle().value else null
+    val marks = if (selected == "书签与笔记") model.library.bookmarks.collectAsStateWithLifecycle(initialValue = null).value else null
+    val needsDownloads = selected == "下载" || !favorites.isNullOrEmpty() || (selected == "最近阅读" && !recent.isNullOrEmpty())
+    val downloads = if (needsDownloads) model.downloads.tasks.collectAsStateWithLifecycle(initialValue = null).value else null
+    val transfers = if (selected == "下载") model.downloads.transfers.collectAsStateWithLifecycle().value else emptyMap()
     var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
-    val paths = when (selected) {
-        "收藏" -> favorites.orEmpty().map { it.path }
-        "书签与笔记" -> marks.orEmpty().map { it.path }
-        "最近阅读" -> recent.orEmpty().map { it.path }
-        else -> downloads.orEmpty().map { it.root }
-    }.toSet()
+    val paths = remember(selected, favorites, marks, recent, downloads) {
+        when (selected) {
+            "收藏" -> favorites.orEmpty().map { it.path }
+            "书签与笔记" -> marks.orEmpty().map { it.path }
+            "最近阅读" -> recent.orEmpty().map { it.path }
+            else -> downloads.orEmpty().map { it.root }
+        }.toSet()
+    }
     val formats = shelfFormats(model, paths)
     fun type(path: String) = (formats[path] ?: PageFormat.fromPath(path)).label
     fun matches(path: String) = typeFilter == null || type(path) == typeFilter
-    val grid by model.settings.gridView.collectAsStateWithLifecycle(initialValue = false)
-    val books = selected == "收藏" || selected == "最近阅读"
-    Column(Modifier.fillMaxSize()) {
-        Toolbar("书架", actions = {
+    val grid by model.gridView.collectAsStateWithLifecycle()
+    val motion = LocalMotion.current
+    var picked by remember(selected, typeFilter) { mutableStateOf(emptySet<String>()) }
+    var confirm by remember(selected, typeFilter) { mutableStateOf(false) }
+    val operation = if (selected == "收藏") "取消收藏" else "移除最近阅读"
+    fun toggle(key: String) { picked = if (key in picked) picked - key else picked + key }
+    BackHandler(picked.isNotEmpty()) { picked = emptySet() }
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+        title = { Text("$operation（${picked.size} 项）") },
+        text = { Text(if (selected == "收藏") "保留阅读进度、笔记和下载。" else "这些文献的阅读进度也会被清除，保留收藏、笔记和下载。") },
+        confirmButton = { TextButton(onClick = {
+            val keys = picked
+            val isFavorite = selected == "收藏"
+            model.action { model.library.removeShelfItems(keys, isFavorite) }
+            confirm = false
+            picked = emptySet()
+        }) { Text("确定") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (picked.isNotEmpty()) Toolbar("已选 ${picked.size} 项", { picked = emptySet() }) {
+            TextButton(onClick = { confirm = true }) { Text(operation) }
+        } else Toolbar("书架", actions = {
             if (books) IconAction(if (grid) Glyph.TOC else Glyph.GRID, if (grid) "切换列表" else "切换封面") {
                 model.action { model.settings.gridView(!grid) }
             }
@@ -82,6 +117,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
         })
         Box(Modifier.padding(horizontal = 12.dp)) {
             LibraryTabs(tabs, selected) { name ->
+                direction = tabs.indexOf(name).compareTo(tabs.indexOf(selected))
                 selected = name
                 typeFilter = null
             }
@@ -114,33 +150,49 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                 }
             }
         }
-        if (grid && books && paths.any(::matches)) {
-            val preferences by model.preferences.collectAsStateWithLifecycle()
-            val showImage = preferences.coverStyle == CoverStyle.SOURCE_IMAGE
-            LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        val showImage = model.preferences.collectAsStateWithLifecycle().value.coverStyle == CoverStyle.SOURCE_IMAGE
+        val content = Modifier.weight(1f).reveal(Triple(selected, typeFilter, grid), direction)
+        if (books && paths.any(::matches)) {
+            val positions = remember(recent) { recent.orEmpty().associateBy { it.edition } }
+            val downloaded = remember(downloads) { downloads.orEmpty().filter { it.state == "COMPLETED" }.map { it.root }.toSet() }
+            val today = LocalDate.now()
+            LazyVerticalGrid(columns = if (grid) GridCells.Adaptive(140.dp) else GridCells.Fixed(1),
+                modifier = content,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (selected == "收藏") {
                     items(favorites.orEmpty().filter { matches(it.path) }, key = { "favorite-" + it.key }) { item ->
-                        CoverTile(model, showImage, item.path, item.title, item.author.ifBlank { type(item.path) },
-                            { open(DocumentRoute(item.path, item.anchor, title = item.title)) }, "取消收藏") {
-                            model.action { model.library.favorite(ArchiveRef(item.path, item.anchor), item.title, item.author, false) }
+                        Box(if (motion.moves) Modifier.animateItem() else Modifier) {
+                            ShelfBook(model, grid, showImage, item.path, item.title, item.author.ifBlank { type(item.path) },
+                                positions[item.path]?.progress, item.path in downloaded, picked.isNotEmpty(), item.key in picked,
+                                { toggle(item.key) }, { open(DocumentRoute(item.path, item.anchor, title = item.title)) }, operation) {
+                                model.action { model.library.favorite(ArchiveRef(item.path, item.anchor), item.title, item.author, false) }
+                            }
                         }
                     }
                 } else {
-                    items(recent.orEmpty().filter { matches(it.path) }, key = { "recent-" + it.edition }) { item ->
-                        val info = rememberResumeInfo(model, item)
-                        val detail = listOfNotNull(item.progress?.let { "$it%" }, if (info.chapter) item.title else null)
-                            .joinToString(" · ").ifBlank { item.quote.takeIf { it.startsWith("第 ") && it.endsWith(" 页") }
-                                ?: friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()) }
-                        CoverTile(model, showImage, info.coverPath, info.title, detail,
-                            { open(DocumentRoute.from(item)) }, "移除最近阅读") {
-                            model.action { model.library.removePosition(item.edition) }
+                    recent.orEmpty().filter { matches(it.path) }.groupBy { item ->
+                        readingGroup(item.updatedAt, today, ZoneId.systemDefault())
+                    }.forEach { (group, records) ->
+                        item(key = "day-$group", span = { GridItemSpan(maxLineSpan) }) {
+                            Text(group, style = MaterialTheme.typography.titleMedium)
+                        }
+                        items(records, key = { "recent-" + it.edition }) { item ->
+                            val info = rememberResumeInfo(model, item)
+                            val detail = if (info.chapter) item.title else item.quote.takeIf { it.startsWith("第 ") && it.endsWith(" 页") }
+                                ?: friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()).let { if (grid) it.takeLast(5) else it }
+                            Box(if (motion.moves) Modifier.animateItem() else Modifier) {
+                                ShelfBook(model, grid, showImage, info.coverPath, info.title, detail, item.progress,
+                                    item.path in downloaded || info.coverPath in downloaded, picked.isNotEmpty(), item.edition in picked,
+                                    { toggle(item.edition) }, { open(DocumentRoute.from(item)) }, operation) {
+                                    model.action { model.library.removePosition(item.edition) }
+                                }
+                            }
                         }
                     }
                 }
             }
-        } else LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
+        } else LazyColumn(content, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
             if (paths.isNotEmpty() && paths.none(::matches)) {
                 item { MessagePanel("没有这个类型的文献", "可以切换筛选条件") }
             }
@@ -149,13 +201,6 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     val known = favorites
                     if (known == null) item { LoadingPanel("正在读取收藏") }
                     else if (known.isEmpty()) item { MessagePanel("书架还没有收藏", "在目录或阅读器中点按收藏，将作品保存到这里") }
-                    items(known.orEmpty().filter { matches(it.path) }, key = { it.key }) { item ->
-                        ShelfRow(item.title, item.author, Glyph.BOOK, type(item.path),
-                            open = { open(DocumentRoute(item.path, item.anchor, title = item.title)) },
-                            menu = listOf("取消收藏" to {
-                                model.action { model.library.favorite(ArchiveRef(item.path, item.anchor), item.title, item.author, false) }
-                            }))
-                    }
                 }
                 "书签与笔记" -> {
                     val known = marks
@@ -183,14 +228,6 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                     val known = recent
                     if (known == null) item { LoadingPanel("正在读取最近阅读") }
                     else if (known.isEmpty()) item { MessagePanel("还没有阅读记录", "从文库打开一篇作品，阅读位置会自动保存") }
-                    items(known.orEmpty().filter { matches(it.path) }, key = { it.edition }) { item ->
-                        val info = rememberResumeInfo(model, item)
-                        val date = friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString())
-                        val detail = listOfNotNull(if (info.chapter) item.title else null, item.progress?.let { "$it%" }, date)
-                        ShelfRow(info.title, detail.joinToString(" · "), Glyph.BOOK, type(item.path),
-                            open = { open(DocumentRoute.from(item)) },
-                            menu = listOf("移除最近阅读" to { model.action { model.library.removePosition(item.edition) } }))
-                    }
                 }
                 else -> {
                     val known = downloads
@@ -214,28 +251,59 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     }
 }
 
+internal fun readingGroup(time: Long, today: LocalDate, zone: ZoneId): String =
+    when (Instant.ofEpochMilli(time).atZone(zone).toLocalDate()) {
+        today -> "今天"
+        today.minusDays(1) -> "昨天"
+        else -> "更早"
+    }
+
 @Composable
-private fun CoverTile(
-    model: LibraryModel, showImage: Boolean, path: String, title: String, detail: String,
+private fun ShelfBook(
+    model: LibraryModel, grid: Boolean, showImage: Boolean, path: String, title: String, detail: String,
+    progress: Int?, downloaded: Boolean, selecting: Boolean, checked: Boolean, toggle: () -> Unit,
     open: () -> Unit, action: String, remove: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Surface(onClick = open) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            BookCover(title, Modifier.size(104.dp, 134.dp), cover = if (showImage) sourceCover(model.archive, path, cachedOnly = true) else null)
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                Box {
-                    IconAction(Glyph.MORE, "更多操作") { expanded = true }
-                    DropdownMenu(expanded, { expanded = false }) {
-                        DropdownMenuItem(text = { Text(action) }, onClick = { expanded = false; remove() })
-                    }
-                }
+    val image = if (showImage) sourceCover(model.archive, path, cachedOnly = true) else null
+    val cover: @Composable () -> Unit = {
+        BookCover(title, Modifier.size(if (grid) 100.dp else 53.dp, if (grid) 138.dp else 74.dp)
+            .sharedCover(path), cover = image)
+    }
+    val info: @Composable RowScope.() -> Unit = {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (downloaded) Text("已下载", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            if (progress != null) Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.weight(1f),
+                    trackColor = MaterialTheme.colorScheme.outlineVariant, drawStopIndicator = {})
+                Text("$progress%", style = MaterialTheme.typography.labelMedium)
             }
+        }
+        if (selecting) Checkbox(checked, { toggle() }) else Box {
+            IconAction(Glyph.MORE, "更多操作") { expanded = true }
+            DropdownMenu(expanded, { expanded = false }) {
+                DropdownMenuItem(text = { Text("多选") }, onClick = { expanded = false; toggle() })
+                DropdownMenuItem(text = { Text(action) }, onClick = { expanded = false; remove() })
+            }
+        }
+    }
+    Surface(Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+        val tile = Modifier.fillMaxWidth().semantics { selected = checked }.combinedClickable(
+            onLongClickLabel = "多选", onLongClick = toggle, onClick = if (selecting) toggle else open)
+        if (grid) Column(tile.padding(start = 10.dp, top = 14.dp, bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.padding(end = 10.dp)) { cover() }
+            Row(Modifier.padding(top = 12.dp), content = info)
+        } else Row(tile.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            cover()
+            info()
         }
     }
 }
@@ -259,7 +327,7 @@ private fun ShelfRow(
 @Composable
 private fun shelfFormats(model: LibraryModel, paths: Set<String>): Map<String, PageFormat> =
     produceState<Map<String, PageFormat>>(emptyMap(), model, paths) {
-        value = model.archive.documentFormats(paths)
+        value = if (paths.isEmpty()) emptyMap() else model.archive.documentFormats(paths)
     }.value
 
 @Composable
@@ -269,7 +337,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
         .collectAsStateWithLifecycle(initialValue = null to false)
     val items by remember(model, id) { model.downloads.items(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val transfers by model.downloads.transfers.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Toolbar("离线下载", back)
         val (entry, checked) = lookup
         if (entry == null) {
@@ -284,7 +352,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                 Text(entry.title, style = MaterialTheme.typography.headlineMedium)
                 Text("${type(entry.root)} · ${downloadLabel(entry)}", Modifier.padding(top = 8.dp, bottom = 12.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (entry.total > 0) Crossfade(entry.state == "COMPLETED", animationSpec = tween(220)) { done ->
+                if (entry.total > 0) Crossfade(entry.state == "COMPLETED", animationSpec = tween(LocalMotion.current.duration(220))) { done ->
                     if (done) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GlyphIcon(Glyph.CHECK, color = MaterialTheme.colorScheme.primary)
                         Text("已保存到本机", style = MaterialTheme.typography.labelLarge)

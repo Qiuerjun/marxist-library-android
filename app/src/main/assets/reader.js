@@ -9,6 +9,10 @@
     var sectionJump = null;
     var readingEdge = 24;
     var paged = false;
+    var motionEnabled = true;
+    function animateTurns() {
+        return motionEnabled && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
     var lastPageAnchor = null;
     var pendingFont = null;
 
@@ -25,7 +29,7 @@
     function showPage(number, animate) {
         var last = Math.max(0, Math.round(document.documentElement.scrollWidth / viewportWidth()) - 1);
         var page = Math.min(last, Math.max(0, number));
-        var smooth = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        var smooth = animate && animateTurns();
         window.scrollTo({left: page * viewportWidth(), top: 0, behavior: smooth ? 'smooth' : 'auto'});
     }
 
@@ -201,7 +205,7 @@
     }
 
     function readPosition() {
-        var place = noteReturn || snapshot();
+        var place = noteReturn || (plainTouch && plainTouch.origin) || snapshot();
         // A fallback font can fit the requested line on the preceding page.
         // Keep the requested offset until the real font has laid out the columns.
         if (paged && !noteReturn && !resizing && !pendingFont) lastPageAnchor = place.anchor;
@@ -356,23 +360,49 @@
     var tapEdges = false;
     var autoHide = false;
     var plainTouch = null;
+    function cancelDrag() {
+        var touch = plainTouch;
+        plainTouch = null;
+        if (touch && touch.origin && paged) showPage(touch.page, false);
+    }
     document.addEventListener('touchstart', function (event) {
+        cancelDrag();
         pendingFont = null;
         var point = event.touches[0];
         plainTouch = event.touches.length === 1 && window.getSelection().isCollapsed &&
             !event.target.closest(interactive)
             ? {x: point.clientX, y: point.clientY, top: window.scrollY, page: paged ? pageX() : 0, time: Date.now()} : null;
     }, {passive: true});
-    document.addEventListener('touchcancel', function () { plainTouch = null; });
-    document.addEventListener('contextmenu', function () { plainTouch = null; });
+    document.addEventListener('touchcancel', cancelDrag);
+    document.addEventListener('contextmenu', cancelDrag);
+    document.addEventListener('touchmove', function (event) {
+        if (!paged || !plainTouch || !animateTurns() || event.touches.length !== 1 ||
+            !window.getSelection().isCollapsed || event.target.closest('table:not([data-reader-layout-table]), pre')) return;
+        var point = event.touches[0];
+        var dx = plainTouch.x - point.clientX;
+        if (!plainTouch.origin) {
+            if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(point.clientY - plainTouch.y) * 1.45) return;
+            // Keep the committed anchor stable until the finger releases the page.
+            plainTouch.origin = snapshot();
+        }
+        var width = viewportWidth();
+        window.scrollTo(plainTouch.page * width + Math.max(-width, Math.min(width, dx)), 0);
+    }, {passive: true});
     document.addEventListener('touchend', function (event) {
         if (!plainTouch || !event.isTrusted) return;
         var point = event.changedTouches[0];
         var distance = plainTouch.y - point.clientY;
         var horizontal = point.clientX - plainTouch.x;
-        if (paged && Math.abs(horizontal) > 42 && Math.abs(horizontal) > Math.abs(distance) * 1.45 &&
-            !event.target.closest('table:not([data-reader-layout-table]), pre') && window.getSelection().isCollapsed) {
-            showPage(plainTouch.page + (horizontal < 0 ? 1 : -1), true);
+        if (paged && (plainTouch.origin || Math.abs(horizontal) > 10)) {
+            var speed = Math.abs(horizontal) / Math.max(1, Date.now() - plainTouch.time);
+            var commit = (Math.abs(horizontal) >= Math.min(84, viewportWidth() * .22) ||
+                (speed >= .52 && Math.abs(horizontal) > 24)) && Math.abs(horizontal) > Math.abs(distance) * 1.45 &&
+                !event.target.closest('table:not([data-reader-layout-table]), pre') && window.getSelection().isCollapsed;
+            var start = plainTouch.page;
+            var dragged = !!plainTouch.origin;
+            plainTouch = null;
+            if (commit || dragged) showPage(start + (commit ? (horizontal < 0 ? 1 : -1) : 0), true);
+            return;
         }
         if (!paged && autoHide && distance > 64 && distance > Math.abs(point.clientX - plainTouch.x) &&
             window.scrollY > plainTouch.top + 20 && window.getSelection().isCollapsed) {
@@ -396,7 +426,7 @@
                 var line = parseFloat(getComputedStyle(document.body).lineHeight) || 32;
                 var step = Math.max(line, document.documentElement.clientHeight - line);
                 window.scrollBy({top: event.clientX < viewportWidth() / 2 ? -step : step,
-                    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+                    behavior: animateTurns() ? 'smooth' : 'auto'});
             }
             return;
         }
@@ -416,9 +446,21 @@
 
     window.archiveReader = {
         position: readPosition,
-        gestures: function (edges, hide) {
+        gestures: function (edges, hide, motion) {
+            motionEnabled = motion !== false;
+            document.documentElement.style.setProperty('--duration', motionEnabled ? '.25s' : '0s');
             tapEdges = edges;
             autoHide = hide;
+        },
+        seekPercent: function (percent) {
+            if (noteReturn || !Number.isFinite(percent)) return;
+            cancelDrag();
+            pendingFont = null;
+            sectionJump = null;
+            var root = document.documentElement;
+            var fraction = Math.min(100, Math.max(0, percent)) / 100;
+            if (paged) showPage(Math.round(fraction * (root.scrollWidth / viewportWidth() - 1)), false);
+            else window.scrollTo(0, Math.round(fraction * (root.scrollHeight - root.clientHeight)));
         },
         contents: setContents,
         go: function (location) {

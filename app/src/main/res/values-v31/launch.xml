@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LibraryLaunchLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#F3F2EF</item>
+    </style>
+    <style name="LibraryLaunchDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#131312</item>
+    </style>
+    <style name="LibraryLaunchBlack" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#000000</item>
+    </style>
+</resources>

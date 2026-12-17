@@ -13,12 +13,14 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -109,7 +111,7 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
 
     BackHandler { backPage() }
     val host = originalPageAddress(fileLink ?: current)?.host ?: addressed?.host.orEmpty()
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Toolbar(host.ifBlank { stringResource(R.string.original_page_title) }, ::backPage) {
             if (initial != null) IconAction(Glyph.REFRESH, stringResource(R.string.original_page_reload), action = ::reload)
             TextButton(onClick = ::browser, enabled = addressed != null) { Text(browserLabel) }

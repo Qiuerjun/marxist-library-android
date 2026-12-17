@@ -251,6 +251,21 @@ function motion() {
     return reducedMotion.matches ? "NONE" : options.animation;
 }
 
+// Warm PDF.js's page cache after the visible sheet is ready. Never attach a second
+// text layer or allocate off-screen canvases for a potentially large scan.
+let preloadTimer;
+function prepareNeighbors(page) {
+    clearTimeout(preloadTimer);
+    if (!ready || failed || viewer.scrollMode !== ScrollMode.PAGE) return;
+    preloadTimer = setTimeout(async () => {
+        for (const next of [page + 1, page - 1]) {
+            if (!ready || failed || viewer.currentPageNumber !== page || viewer.scrollMode !== ScrollMode.PAGE) return;
+            if (next < 1 || next > publication.numPages || viewer.getPageView(next - 1)?.pdfPage) continue;
+            await publication.getPage(next).catch(() => null);
+        }
+    }, 180);
+}
+
 function animatePage(page) {
     if (!turn || turn.page !== page) return;
     const sheet = viewer.getPageView(page - 1)?.div;
@@ -464,7 +479,10 @@ bus.on("pagerendered", ({ pageNumber, cssTransform, isDetailView, error }) => {
             return;
         }
         if (ready && pageNumber === publication.numPages) alignLastPage();
-        if (!error) animatePage(pageNumber);
+        if (!error) {
+            animatePage(pageNumber);
+            if (pageNumber === viewer.currentPageNumber) prepareNeighbors(pageNumber);
+        }
     }
     refresh();
 });
@@ -545,6 +563,7 @@ async function openDocument() {
 
 window.addEventListener("pagehide", () => {
     ready = false;
+    clearTimeout(preloadTimer);
     clearTimeout(saveTimer);
     resize.disconnect();
     rendering.stop();
