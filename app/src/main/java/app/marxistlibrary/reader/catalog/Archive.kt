@@ -300,15 +300,14 @@ class Archive(
     suspend fun catalogAuthors() = withContext(Dispatchers.IO) { dao.catalogAuthors() }
 
     suspend fun findCatalog(query: String, author: String = "", collection: String = "",
-        directoriesOnly: Boolean = false, format: PageFormat? = null): List<CatalogEntry> = withContext(Dispatchers.IO) {
+        format: PageFormat? = null, limit: Int, offset: Int): List<CatalogEntry> = withContext(Dispatchers.IO) {
         val keyword = chinese.fold(query).take(120)
-        if (keyword.isBlank() && author.isEmpty() && collection.isEmpty() && !directoriesOnly && format == null) return@withContext emptyList()
-        val entries = dao.findCatalog(keyword, author, collection, directoriesOnly)
-        val matching = if (format == null) entries else entries.filter { item ->
-            val type = if (item.kind == "directory") PageFormat.DIRECTORY else PageFormat.fromPath(item.path)
-            type == format
-        }
-        rankCatalog(matching, keyword, chinese::fold)
+        if (keyword.isBlank() && author.isEmpty() && collection.isEmpty() && format == null) return@withContext emptyList()
+        dao.findCatalog(keyword, author, collection, format?.name.orEmpty(), limit, offset)
+    }
+
+    suspend fun findDirectories(query: String, limit: Int, offset: Int) = withContext(Dispatchers.IO) {
+        dao.findDirectories(chinese.fold(query).take(120), limit, offset)
     }
 
     suspend fun findParagraphs(query: String, author: String = "", collection: String = "",
@@ -322,6 +321,25 @@ class Archive(
         val parent = if (edition != path) edition else seeds.parent(path)?.parent
             ?: dao.directoryParents(path).singleOrNull()?.parent
         parent?.takeUnless { it == LibraryDirectory.ref.path }?.let { dao.entry(it) }
+    }
+
+    // History and bookmarks retain the edition but not the navigation stack.
+    // Recover the original order without fetching a directory on every resume.
+    suspend fun resumeChapters(path: String, edition: String): List<Chapter> = withContext(Dispatchers.IO) {
+        if (path == edition || edition == LibraryDirectory.ref.path) return@withContext emptyList()
+        fun containing(directory: String): List<Chapter>? {
+            val stored = dao.page(directory)?.takeIf { it.format == PageFormat.DIRECTORY.name }
+            val chapters = stored?.let { decode(it.metadata).chapters } ?: seeds.children(directory)
+            return chapters.takeIf { entries -> entries.any { it.ref.path == path } }
+                ?.map { it.copy(title = it.title.chapterTitle()) }
+        }
+        containing(edition)?.let { return@withContext it }
+        // Multi-volume editions can have a separate chapter list for each volume.
+        val volume = dao.directoryParents(path).singleOrNull { link ->
+            link.parent != edition && link.parent != LibraryDirectory.ref.path &&
+                dao.directoryParents(link.parent).any { it.parent == edition }
+        }
+        volume?.let { containing(it.parent) }.orEmpty()
     }
 
     suspend fun entry(path: String) = withContext(Dispatchers.IO) {
@@ -540,7 +558,7 @@ class Archive(
                 "directory"
             } else "document"
             CatalogEntry(chapter.ref.key, chapter.ref.path, chapter.ref.anchor, chapter.title, author, category, kind,
-                order, chinese.fold("${chapter.title} $author $category"))
+                order, chinese.fold("${chapter.title} $author $category"), chinese.fold(chapter.title))
         }
         dao.putCatalog(links)
     }
@@ -685,14 +703,3 @@ internal fun mirrorReadTimeout(remaining: Long, later: Int): Long =
 // Older catalogs inferred 'author' for every short link on the archive homepage.
 internal fun String.isSiteInformation() = this == "我们是谁" || this == "文库志愿者须知" ||
     this == "待整理文献一览表" || this == "联系我们" || this == "关于我们"
-
-internal fun rankCatalog(entries: List<CatalogEntry>, keyword: String, fold: (String) -> String): List<CatalogEntry> =
-    entries.asSequence().filterNot { it.title.isNavigationLabel() }.map { entry ->
-        val title = fold(entry.title)
-        val rank = when {
-            title == keyword -> 0
-            keyword in title -> 1
-            else -> 2
-        }
-        entry to rank
-    }.sortedBy { it.second }.map { it.first }.toList()

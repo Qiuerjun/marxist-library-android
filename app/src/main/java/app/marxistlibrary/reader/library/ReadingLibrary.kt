@@ -6,6 +6,7 @@ import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.Favorite
 import app.marxistlibrary.reader.LibraryDatabase
 import app.marxistlibrary.reader.ReadingPosition
+import app.marxistlibrary.reader.RecordTime
 import app.marxistlibrary.reader.sources.ArchiveRef
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,12 +87,12 @@ internal fun LibraryBackup.checkForRestore(now: Long): LibraryBackup {
         ref(it.path, it.anchor)?.key == it.key && text(it.title) && it.author.length <= AuthorLengthLimit
     }) { "备份含格式无效或过长的收藏记录" }
     require(bookmarks.all {
-        ref(it.path, it.anchor) != null && ref(it.edition, "") != null && text(it.title) &&
+        readingRef(it.path, it.anchor) && ref(it.edition, "") != null && text(it.title) &&
             it.id.length in 1..100 && it.offset >= 0 &&
             it.selection.length <= 10_000 && it.note.length <= 10_000 && it.quote.length <= 500 && sha(it.digest)
     }) { "备份含格式无效或过长的书签记录" }
     require(positions.all {
-        ref(it.path, it.anchor) != null && ref(it.edition, "") != null && text(it.title) &&
+        readingRef(it.path, it.anchor) && ref(it.edition, "") != null && text(it.title) &&
             it.offset >= 0 && it.quote.length <= 500 && sha(it.digest) && (it.progress == null || it.progress in 0..100)
     }) { "备份含格式无效或过长的阅读进度" }
     require(favorites.all { it.updatedAt in 1..deadline } && bookmarks.all { it.updatedAt in 1..deadline } &&
@@ -108,6 +109,29 @@ private fun ref(path: String, anchor: String): ArchiveRef? {
     return ArchiveRef.parse(path)?.takeIf { it.path == path && it.anchor.isEmpty() }?.copy(anchor = anchor)
 }
 
+// EPUB stores the spine index ahead of the same 500-character DOM id as the HTML reader.
+private val epubPrefix = Regex("^epub:([0-9]{1,10}):")
+
+private fun readingRef(path: String, anchor: String): Boolean {
+    if (anchor.length <= ArchiveRef.MaxAnchorLength) return ref(path, anchor) != null
+    val prefix = epubPrefix.find(anchor) ?: return false
+    return prefix.groupValues[1].toIntOrNull() != null &&
+        anchor.length - prefix.value.length <= ArchiveRef.MaxAnchorLength && ref(path, "") != null
+}
+
+internal fun <T> changedRecords(
+    existing: List<RecordTime>, incoming: List<T>, key: (T) -> String, time: (T) -> Long
+): Collection<T> {
+    val times = existing.associate { it.recordId to it.updatedAt }
+    val changes = mutableMapOf<String, T>()
+    for (item in incoming) {
+        val id = key(item)
+        val latest = changes[id]?.let(time) ?: times[id]
+        if (latest == null || time(item) > latest) changes[id] = item
+    }
+    return changes.values
+}
+
 private fun text(title: String) = title.isNotBlank() && title.length <= TitleLengthLimit
 private fun sha(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
@@ -117,6 +141,7 @@ class ReadingLibrary(private val database: LibraryDatabase) {
     val favorites = dao.favorites()
     val bookmarks = dao.bookmarks()
     val history = dao.positions()
+    fun favoriteAnchor(path: String) = dao.favoriteAnchor(path)
     fun marks(path: String) = dao.bookmarks(path)
 
     suspend fun favorite(ref: ArchiveRef, title: String, author: String, selected: Boolean) = withContext(Dispatchers.IO) {
@@ -171,18 +196,15 @@ class ReadingLibrary(private val database: LibraryDatabase) {
 
     suspend fun merge(backup: LibraryBackup) = withContext(Dispatchers.IO) {
         database.withTransaction {
-            fun <T> latest(existing: List<T>, imported: List<T>, key: (T) -> String, time: (T) -> Long): List<T> {
-                val index = existing.associateBy(key).toMutableMap()
-                imported.forEach { item ->
-                    val id = key(item)
-                    val old = index[id]
-                    if (old == null || time(item) > time(old)) index[id] = item
-                }
-                return index.values.toList()
+            if (backup.favorites.isNotEmpty()) {
+                changedRecords(dao.favoriteTimes(), backup.favorites, Favorite::key, Favorite::updatedAt).forEach(dao::putFavorite)
             }
-            latest(dao.allFavorites(), backup.favorites, Favorite::key, Favorite::updatedAt).forEach(dao::putFavorite)
-            latest(dao.allBookmarks(), backup.bookmarks, Bookmark::id, Bookmark::updatedAt).forEach(dao::putBookmark)
-            latest(dao.allPositions(), backup.positions, ReadingPosition::edition, ReadingPosition::updatedAt).forEach(dao::putPosition)
+            if (backup.bookmarks.isNotEmpty()) {
+                changedRecords(dao.bookmarkTimes(), backup.bookmarks, Bookmark::id, Bookmark::updatedAt).forEach(dao::putBookmark)
+            }
+            if (backup.positions.isNotEmpty()) {
+                changedRecords(dao.positionTimes(), backup.positions, ReadingPosition::edition, ReadingPosition::updatedAt).forEach(dao::putPosition)
+            }
         }
     }
 

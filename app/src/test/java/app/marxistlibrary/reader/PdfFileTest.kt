@@ -56,6 +56,16 @@ class PdfFileTest {
     }
 
     @Test
+    fun pageProgressNeedsAValidCountAndKeepsTheExactOffset() {
+        assertNull(PdfPosition.from("pdf:2", 52).progress)
+        assertNull(PdfPosition(5, count = 4).progress)
+        assertEquals(33, PdfPosition(1, 1200, 3).progress)
+        assertEquals(100, PdfPosition(3, 0, 3).progress)
+        assertEquals(99, PdfPosition(999, 0, 1000).progress)
+        assertEquals(100, PdfPosition(Int.MAX_VALUE, count = Int.MAX_VALUE).progress)
+    }
+
+    @Test
     fun showsTransferPercentageOnlyForAKnownSize() {
         assertNull(ArchiveProgress(ArchiveStage.DOWNLOAD, 300).fraction)
         assertNull(ArchiveProgress(ArchiveStage.VERIFY).fraction)

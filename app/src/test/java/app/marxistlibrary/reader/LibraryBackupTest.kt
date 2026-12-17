@@ -1,6 +1,7 @@
 package app.marxistlibrary.reader
 
 import app.marxistlibrary.reader.library.LibraryBackup
+import app.marxistlibrary.reader.library.changedRecords
 import app.marxistlibrary.reader.library.readLibraryBackup
 import app.marxistlibrary.reader.library.writeLibraryBackup
 import org.junit.Assert.assertEquals
@@ -25,6 +26,35 @@ class LibraryBackupTest {
     private fun backup(marks: List<Bookmark>) =
         LibraryBackup(exportedAt = Instant.ofEpochMilli(now).toString(), favorites = emptyList(),
             bookmarks = marks, positions = emptyList())
+
+    @Test
+    fun epubSpinePrefixDoesNotConsumeTheParagraphIdBudget() {
+        val epub = "/chinese/book.epub"
+        val anchor = "epub:123:" + "p".repeat(500)
+        val mark = note.copy(edition = epub, path = epub, anchor = anchor)
+        val row = ReadingPosition(epub, epub, "正文", note.digest, anchor, "引用", 2, now)
+        val data = backup(listOf(mark)).copy(positions = listOf(row))
+        val output = ByteArrayOutputStream()
+        writeLibraryBackup(data, output, now)
+        assertEquals(data, readLibraryBackup(output.toByteArray().inputStream(), now))
+        for (invalid in listOf(anchor + "x", "epub:no:" + "x".repeat(500), "x".repeat(501))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                writeLibraryBackup(backup(listOf(mark.copy(anchor = invalid))), ByteArrayOutputStream(), now)
+            }
+        }
+    }
+
+    @Test
+    fun mergeWritesOnlyNewRecordsAndTheNewestChangeForEachKey() {
+        val old = note.copy(updatedAt = now - 1)
+        val latest = note.copy(updatedAt = now + 2)
+        val added = note.copy(id = "added")
+        val local = listOf(RecordTime(note.id, now), RecordTime("untouched", now))
+        fun merge(vararg input: Bookmark) =
+            changedRecords(local, input.toList(), Bookmark::id, Bookmark::updatedAt).toList()
+        assertTrue(merge(old, note).isEmpty())
+        assertEquals(listOf(latest, added), merge(old, latest, note, added, added))
+    }
 
     @Test
     fun progressIsOptionalForLegacyBackupsAndRoundTripsForNewReaders() {

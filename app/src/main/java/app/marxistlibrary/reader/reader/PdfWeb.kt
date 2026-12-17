@@ -275,7 +275,7 @@ internal class PdfWeb(
 
         private fun position(json: JSONObject?): PdfPosition? {
             val page = json?.optInt("page")?.takeIf { it > 0 } ?: return null
-            return PdfPosition(page, json.optInt("offset").coerceIn(0, 10_000))
+            return PdfPosition(page, json.optInt("offset").coerceIn(0, 10_000), json.optInt("count"))
         }
 
         private fun emptyResponse(code: Int, message: String) =

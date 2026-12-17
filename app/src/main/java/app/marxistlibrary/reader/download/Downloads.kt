@@ -62,6 +62,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -91,6 +93,7 @@ class Downloads(
     private val loading = MutableStateFlow<Map<Int, DownloadProgress>>(emptyMap())
     val transfers = loading.asStateFlow()
     val tasks = dao.tasks()
+    val offlinePaths = dao.offlinePaths().map { it.toSet() }.flowOn(Dispatchers.Default)
     fun items(id: Int) = dao.observeItems(id)
     fun task(id: Int) = dao.observeTask(id)
 

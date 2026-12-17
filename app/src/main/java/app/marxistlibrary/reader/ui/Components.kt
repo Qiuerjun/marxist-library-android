@@ -42,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -72,7 +74,7 @@ import java.io.IOException
 
 enum class Glyph {
     BOOK, SHELF, FIND, SETTINGS, BACK, NEXT, DOWNLOAD, MARK, MORE, TOC, TYPE, NOTES, REFRESH, LINK, SPEAK, CLOSE,
-    CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED
+    CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED, SORT
 }
 
 @Composable
@@ -95,6 +97,13 @@ fun GlyphIcon(
         }
         fun dot(x: Int, y: Int) = drawCircle(color, 1.15f * unit, Offset(unit * x, unit * y))
         when (glyph) {
+            Glyph.SORT -> {
+                line(6, 4, 6, 20)
+                outline(2 to 16, 6 to 20, 10 to 16)
+                line(11, 5, 22, 5)
+                line(11, 10, 19, 10)
+                line(13, 15, 16, 15)
+            }
             Glyph.THEME -> {
                 drawCircle(color, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
                 drawArc(color, -90f, 180f, true, Offset(3.5f * unit, 3.5f * unit), Size(17 * unit, 17 * unit))
@@ -187,16 +196,22 @@ fun IconAction(glyph: Glyph, description: String, enabled: Boolean = true, actio
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
+    val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() < 480.dp }
     TopAppBar(
+        expandedHeight = if (compact) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
         // Older WebViews can paint over earlier siblings while the first page is being laid out.
         modifier = Modifier.zIndex(1f),
         colors = TopAppBarDefaults.topAppBarColors(containerColor = if (back == null)
             MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface),
         title = {
             Crossfade(title, animationSpec = tween(LocalMotion.current.duration(190))) { label ->
-                Text(label, maxLines = if (back == null) 2 else 1, overflow = TextOverflow.Ellipsis,
-                    style = if (back == null && label != "文库") MaterialTheme.typography.headlineMedium
-                        else MaterialTheme.typography.titleLarge)
+                Text(label, maxLines = if (!compact && back == null) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                    style = when {
+                        compact -> MaterialTheme.typography.titleMedium
+                        back == null && label != "文库" -> MaterialTheme.typography.headlineMedium
+                        else -> MaterialTheme.typography.titleLarge
+                    })
             }
         },
         navigationIcon = { if (back != null) IconAction(Glyph.BACK, "返回", action = back) },
@@ -270,7 +285,8 @@ fun sourceCover(archive: Archive, path: String, page: OpenPage? = null, cachedOn
 fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = false, cover: ImageBitmap? = null) {
     val color = MaterialTheme.colorScheme
     Surface(
-        modifier = modifier.shadow(4.dp, RoundedCornerShape(4.dp)).drawWithContent {
+        // Every cover is paired with a visible, accessible title.
+        modifier = modifier.clearAndSetSemantics { }.shadow(4.dp, RoundedCornerShape(4.dp)).drawWithContent {
             drawContent()
             drawRect(Brush.horizontalGradient(
                 0f to Color.Black.copy(alpha = .18f), .045f to Color.White.copy(alpha = .14f),

@@ -10,12 +10,16 @@ import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
+import androidx.room.ProvidedAutoMigrationSpec
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.migration.AutoMigrationSpec
 import androidx.sqlite.db.SupportSQLiteDatabase
+import app.marxistlibrary.reader.catalog.PageFormat
+import app.marxistlibrary.reader.catalog.isNavigationLabel
+import app.marxistlibrary.reader.search.ChineseText
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -39,13 +43,52 @@ data class CatalogEntry(
     val category: String = "",
     val kind: String = "document",
     val rank: Int = 0,
-    val searchable: String = ""
+    val searchable: String = "",
+    @ColumnInfo(defaultValue = "''") val foldedTitle: String = "",
+    @ColumnInfo(defaultValue = "''") val searchFormat: String = catalogFormat(title, path, kind)
 )
+
+private fun catalogFormat(title: String, path: String, kind: String): String = when {
+    title.isNavigationLabel() -> ""
+    kind == "directory" -> PageFormat.DIRECTORY.name
+    else -> PageFormat.fromPath(path).name
+}
+
+@ProvidedAutoMigrationSpec
+class IndexCatalogTitles(private val chinese: ChineseText) : AutoMigrationSpec {
+    override fun onPostMigrate(db: SupportSQLiteDatabase) {
+        // Use the same Unicode folding and URL rules for previously synced and new titles.
+        db.compileStatement("UPDATE catalog SET foldedTitle = ?, searchFormat = ? WHERE rowid = ?").use { update ->
+            var after = Long.MIN_VALUE
+            while (true) {
+                val batch = db.query("SELECT rowid, title, path, kind FROM catalog WHERE rowid > ? ORDER BY rowid LIMIT 256",
+                    arrayOf(after)).use { rows ->
+                    buildList {
+                        while (rows.moveToNext()) {
+                            val title = rows.getString(1)
+                            add(Triple(rows.getLong(0), chinese.fold(title), catalogFormat(title, rows.getString(2), rows.getString(3))))
+                        }
+                    }
+                }
+                if (batch.isEmpty()) break
+                for ((id, title, format) in batch) {
+                    update.bindString(1, title)
+                    update.bindString(2, format)
+                    update.bindLong(3, id)
+                    update.executeUpdateDelete()
+                    after = id
+                }
+            }
+        }
+    }
+}
 
 @Entity(tableName = "directory_links", primaryKeys = ["path", "parent"])
 data class DirectoryLink(val path: String, val parent: String, val parentTitle: String)
 
 data class StoredFormat(val path: String, val format: String)
+
+data class RecordTime(val recordId: String, val updatedAt: Long)
 
 @Entity(tableName = "pages")
 data class SavedPage(
@@ -179,6 +222,9 @@ private const val SearchCollection = "WITH RECURSIVE collection_paths(path) AS (
     "SELECT :collection WHERE :collection != '' UNION SELECT directory_links.path FROM directory_links " +
     "JOIN collection_paths ON directory_links.parent = collection_paths.path) "
 
+private const val CatalogOrder = " ORDER BY CASE WHEN foldedTitle = :query THEN 0 " +
+    "WHEN instr(foldedTitle, :query) > 0 THEN 1 ELSE 2 END, rank, key "
+
 @Dao
 interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) fun putSeedCatalog(entries: List<CatalogEntry>)
@@ -191,8 +237,16 @@ interface LibraryDao {
         "SELECT * FROM catalog WHERE (:query = '' OR instr(searchable, :query) > 0) " +
         "AND (:author = '' OR author = :author OR (category = '作者' AND title = :author)) " +
         "AND (:collection = '' OR path IN (SELECT path FROM collection_paths)) " +
-        "AND (NOT :directoriesOnly OR kind = 'directory') ORDER BY rank, key")
-    fun findCatalog(query: String, author: String = "", collection: String = "", directoriesOnly: Boolean = false): List<CatalogEntry>
+        "AND searchFormat != '' AND (:format = '' OR searchFormat = :format)" +
+        CatalogOrder + "LIMIT :limit OFFSET :offset")
+    fun findCatalog(query: String, author: String = "", collection: String = "",
+        format: String = "", limit: Int = 61, offset: Int = 0): List<CatalogEntry>
+    // Several anchors can point at one collection. Pick its best matching label before paging.
+    @Query("SELECT * FROM catalog AS entry WHERE kind = 'directory' AND searchFormat != '' " +
+        "AND key = (SELECT key FROM catalog WHERE path = entry.path AND kind = 'directory' " +
+        "AND searchFormat != '' AND (:query = '' OR instr(searchable, :query) > 0)" +
+        CatalogOrder + "LIMIT 1)" + CatalogOrder + "LIMIT :limit OFFSET :offset")
+    fun findDirectories(query: String, limit: Int, offset: Int): List<CatalogEntry>
     @Query("SELECT COUNT(*) FROM catalog") fun catalogCount(): Flow<Int>
     @Query("SELECT COUNT(DISTINCT path) FROM paragraphs") fun indexedDocumentCount(): Flow<Int>
     @Query("SELECT DISTINCT author FROM catalog WHERE author != '' ORDER BY author") fun catalogAuthors(): List<String>
@@ -219,19 +273,24 @@ interface LibraryDao {
 
     @Upsert fun putFavorite(favorite: Favorite)
     @Query("SELECT * FROM favorites ORDER BY updatedAt DESC") fun favorites(): Flow<List<Favorite>>
+    @Query("SELECT anchor FROM favorites WHERE path = :path ORDER BY updatedAt DESC LIMIT 1")
+    fun favoriteAnchor(path: String): Flow<String?>
     @Query("SELECT * FROM favorites") fun allFavorites(): List<Favorite>
+    @Query("SELECT `key` AS recordId, updatedAt FROM favorites") fun favoriteTimes(): List<RecordTime>
     @Query("DELETE FROM favorites WHERE `key` = :key") fun removeFavorite(key: String)
 
     @Upsert fun putBookmark(bookmark: Bookmark)
     @Query("SELECT * FROM bookmarks ORDER BY updatedAt DESC") fun bookmarks(): Flow<List<Bookmark>>
     @Query("SELECT * FROM bookmarks WHERE path = :path ORDER BY updatedAt DESC") fun bookmarks(path: String): Flow<List<Bookmark>>
     @Query("SELECT * FROM bookmarks") fun allBookmarks(): List<Bookmark>
+    @Query("SELECT id AS recordId, updatedAt FROM bookmarks") fun bookmarkTimes(): List<RecordTime>
     @Query("DELETE FROM bookmarks WHERE id = :id") fun removeBookmark(id: String)
 
     @Upsert fun putPosition(position: ReadingPosition)
     @Query("SELECT * FROM positions WHERE edition = :edition") fun position(edition: String): ReadingPosition?
     @Query("SELECT * FROM positions ORDER BY updatedAt DESC LIMIT 100") fun positions(): Flow<List<ReadingPosition>>
     @Query("SELECT * FROM positions") fun allPositions(): List<ReadingPosition>
+    @Query("SELECT edition AS recordId, updatedAt FROM positions") fun positionTimes(): List<RecordTime>
     @Query("DELETE FROM positions WHERE edition = :edition") fun removePosition(edition: String)
 
     @Upsert fun putMirror(mirror: CustomMirror)
@@ -259,6 +318,8 @@ interface LibraryDao {
     @Query("SELECT EXISTS(SELECT 1 FROM download_items WHERE path = :path AND digest = :digest)") fun isPinned(path: String, digest: String): Boolean
     @Query("SELECT * FROM pages WHERE EXISTS(SELECT 1 FROM download_items WHERE path = pages.path AND digest = pages.digest)")
     fun offlinePages(): List<SavedPage>
+    @Query("SELECT DISTINCT i.path FROM download_items i JOIN pages p ON p.path = i.path AND p.digest = i.digest WHERE i.digest != ''")
+    fun offlinePaths(): Flow<List<String>>
     @Query("UPDATE download_items SET digest = '', error = :error WHERE path = :path AND digest = :digest") fun invalidateItems(path: String, digest: String, error: String)
     @Query("SELECT DISTINCT taskId FROM download_items WHERE path = :path AND digest = :digest") fun relatedTasks(path: String, digest: String): List<Int>
 
@@ -301,11 +362,12 @@ interface LibraryDao {
         Bookmark::class, CustomMirror::class, UpdateEntry::class, DownloadTask::class,
         DownloadItem::class, Paragraph::class, ParagraphIndex::class
     ],
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3, spec = LimitLegacyAuthors::class),
-        AutoMigration(from = 3, to = 4)
+        AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5, spec = IndexCatalogTitles::class)
     ]
 )
 abstract class LibraryDatabase : RoomDatabase() {

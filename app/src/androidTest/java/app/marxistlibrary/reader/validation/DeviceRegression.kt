@@ -16,15 +16,18 @@ import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
+import android.view.MotionEvent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.room.Room
 import androidx.webkit.WebViewCompat
 import androidx.work.WorkManager
 import app.marxistlibrary.reader.CatalogEntry
+import app.marxistlibrary.reader.IndexCatalogTitles
 import app.marxistlibrary.reader.DirectoryLink
 import app.marxistlibrary.reader.DownloadItem
 import app.marxistlibrary.reader.DownloadTask
+import app.marxistlibrary.reader.Favorite
 import app.marxistlibrary.reader.LibraryApp
 import app.marxistlibrary.reader.LibraryDatabase
 import app.marxistlibrary.reader.MainActivity
@@ -75,9 +78,10 @@ class DeviceRegression : Instrumentation() {
 
     override fun onStart() = runBlocking {
         val cases = mutableListOf<Pair<String, suspend () -> Unit>>(
-            "Room 1 to 4" to { migrate(1) },
-            "Room 2 to 4" to { migrate(2) },
-            "Room 3 to 4" to { migrate(3) },
+            "Room 1 to 5" to { migrate(1) },
+            "Room 2 to 5" to { migrate(2) },
+            "Room 3 to 5" to { migrate(3) },
+            "Room 4 to 5" to { migrate(4) },
             "Shelf bulk actions preserve unselected items and bookmarks" to ::removeShelfItems,
             "Shared download search index" to { sharedDownload() },
             "Scoped and paged catalog search" to { scopedSearch() },
@@ -86,6 +90,7 @@ class DeviceRegression : Instrumentation() {
             "EPUB search and chapter anchor" to ::epubSearch,
             "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
             "Bottom bar drag and pager preserve search state" to ::tabNavigation,
+            "Shelf sorting and chapter completion labels" to ::shelfSorting,
             "Settings toolbar and system back return one level at a time" to ::settingsNavigation,
             "WebView notes, highlights, search anchors and speech batches" to ::readerScript,
             "Anchored HTML keeps its position after recreation" to { recreateReader(epub = false) },
@@ -94,10 +99,12 @@ class DeviceRegression : Instrumentation() {
         )
         val webView = WebViewCompat.getCurrentWebViewPackage(targetContext)?.versionName
             ?.substringBefore('.')?.toIntOrNull()
-        if (webView != null && webView < 145) cases += "Old WebView PDF fallback and gestures" to ::oldWebViewPdf
+        if (webView != null && webView < 145) cases += "Old WebView PDF fallback and gestures" to { pdfReading(false) }
+        else if (webView != null) cases += "Enhanced PDF shelf progress and bookmarks" to { pdfReading(true) }
         val report = mutableListOf<String>()
         var passed = 0
         for ((name, verify) in cases) {
+            Log.i("ArchiveDeviceTest", name)
             try {
                 verify()
                 report += "PASS $name"
@@ -111,6 +118,8 @@ class DeviceRegression : Instrumentation() {
             putString("stream", "\n" + report.joinToString("\n") + "\n$passed / ${cases.size} passed\n")
         })
     }
+
+    private fun migration() = IndexCatalogTitles((targetContext.applicationContext as LibraryApp).chinese)
 
     private fun migrate(version: Int) {
         val name = "regression-${UUID.randomUUID()}.db"
@@ -135,14 +144,17 @@ class DeviceRegression : Instrumentation() {
                 old.execute(exported.getJSONArray("setupQueries"))
                 old.execSQL("INSERT INTO favorites VALUES (?, ?, '', '迁移样本', ?, 123)",
                     arrayOf(SamplePath, SamplePath, "著".repeat(if (version < 3) 520 else 500)))
-                old.execSQL("INSERT INTO positions VALUES (?, ?, '序言', ?, 'p1', '原文', 2, 123)",
+                old.execSQL("INSERT INTO positions (edition,path,title,digest,anchor,quote,offset,updatedAt) VALUES (?, ?, '序言', ?, 'p1', '原文', 2, 123)",
                     arrayOf(SamplePath, SamplePath, "a".repeat(64)))
                 old.execSQL("INSERT INTO mirrors (id,title,base) VALUES ('sample', '样本镜像', 'https://example.org/')")
+                old.execSQL("INSERT INTO catalog VALUES ('sample', '/chinese/book.PDF?v=2', '', '資本論', '', '', 'document', 0, '资本论')")
                 old.version = version
             }
-            val database = Room.databaseBuilder(targetContext, LibraryDatabase::class.java, name).build()
+            val database = Room.databaseBuilder(targetContext, LibraryDatabase::class.java, name)
+                .addAutoMigrationSpec(migration()).build()
             try {
                 val dao = database.library()
+                check(dao.findCatalog("资本论", format = "PDF").single().foldedTitle == "资本论")
                 check(dao.allFavorites().single().author.length == 500)
                 check(dao.allFavorites().single().path == SamplePath)
                 val position = requireNotNull(dao.position(SamplePath))
@@ -159,7 +171,8 @@ class DeviceRegression : Instrumentation() {
     }
 
     private suspend fun removeShelfItems() {
-        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java)
+            .addAutoMigrationSpec(migration()).build()
         try {
             val library = ReadingLibrary(database)
             val refs = (1..3).map { ArchiveRef("/chinese/sample$it.htm") }
@@ -170,24 +183,39 @@ class DeviceRegression : Instrumentation() {
                 library.addMark(row)
             }
             library.removeShelfItems(refs.take(2).map { it.key }.toSet(), favorites = true)
+            check(library.favoriteAnchor(refs.first().path).first() == null)
+            check(library.favoriteAnchor(refs.last().path).first() == "")
             check(library.favorites.first().single().path == refs.last().path)
             check(library.history.first().size == 3)
             library.removeShelfItems(refs.takeLast(2).map { it.path }.toSet(), favorites = false)
             check(library.history.first().single().edition == refs.first().path)
             check(library.favorites.first().single().path == refs.last().path)
             check(library.bookmarks.first().size == 3)
+            val output = java.io.ByteArrayOutputStream()
+            library.export(output)
+            val backup = library.extract(output.toByteArray().inputStream())
+            val changed = backup.bookmarks.first()
+            library.editMark(changed, "新批注")
+            library.removePosition(backup.positions.single().edition)
+            library.merge(backup)
+            library.merge(backup)
+            check(library.history.first() == backup.positions)
+            val restored = library.bookmarks.first()
+            check(restored.size == 3 && restored.single { it.id == changed.id }.note == "新批注")
         } finally {
             database.close()
         }
     }
 
-    private fun sharedDownload() {
-        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+    private suspend fun sharedDownload() {
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java)
+            .addAutoMigrationSpec(migration()).build()
         try {
             val dao = database.library()
             val digest = "a".repeat(64)
             val original = dao.createTask(DownloadTask(key = "original", root = SamplePath, title = "单篇", updatedAt = 1)).toInt()
             val batch = dao.createTask(DownloadTask(key = "batch", root = "/chinese/", title = "批量", updatedAt = 1)).toInt()
+            dao.putPage(SavedPage(SamplePath, "样本", "ARTICLE", digest, "{}", "", null, null, 1, 1, 1))
             dao.putDownloadItems(listOf(DownloadItem(original, SamplePath, "文献", digest = digest),
                 DownloadItem(batch, SamplePath, "文献")))
             dao.replaceParagraphs(SamplePath, sequence {
@@ -199,10 +227,19 @@ class DeviceRegression : Instrumentation() {
                     text = "示例正文", normalized = "示例正文", terms = "示例 例正 正文"))
             })
             check(dao.findParagraphs("\"示例\"", "示例").size == 1)
+            check(dao.offlinePaths().first() == listOf(SamplePath))
             dao.removeDownload(batch)
             check(dao.findParagraphs("\"示例\"", "示例").size == 1)
             dao.removeDownload(original)
+            check(dao.offlinePaths().first().isEmpty())
             check(dao.findParagraphs("\"示例\"", "示例").isEmpty())
+            val selected = dao.createTask(DownloadTask(key = "selected", root = "/chinese/book/", title = "选章",
+                state = "PAUSED", updatedAt = 2)).toInt()
+            dao.putDownloadItems(listOf(DownloadItem(selected, SamplePath, "已下载", digest = digest),
+                DownloadItem(selected, "/chinese/unread.htm", "未完成")))
+            check(dao.offlinePaths().first() == listOf(SamplePath))
+            dao.putDownloadItems(listOf(DownloadItem(selected, SamplePath, "失效版本", digest = "b".repeat(64))))
+            check(dao.offlinePaths().first().isEmpty())
         } finally {
             database.close()
         }
@@ -232,7 +269,8 @@ class DeviceRegression : Instrumentation() {
     }
 
     private fun scopedSearch() {
-        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java)
+            .addAutoMigrationSpec(migration()).build()
         try {
             val dao = database.library()
             val collection = "/chinese/fixtures/collection/index.htm"
@@ -241,14 +279,31 @@ class DeviceRegression : Instrumentation() {
             dao.putDirectoryLinks(listOf(DirectoryLink(volume, collection, "文集"),
                 DirectoryLink(SamplePath, volume, "第一卷"), DirectoryLink(collection, volume, "回环目录")))
             dao.putCatalog(listOf(
-                CatalogEntry(SamplePath, SamplePath, "", "试读正文", "作者甲", searchable = "试读正文"),
+                CatalogEntry(SamplePath, SamplePath, "", "试读正文", "作者甲", searchable = "试读正文", foldedTitle = "试读正文"),
                 CatalogEntry(other, other, "", "另一个正文", "作者乙", searchable = "另一个正文")
             ))
-            repeat(205) { number ->
+            dao.putCatalog(List(10_000) { number ->
                 val path = "/chinese/fixtures/$number.htm"
-                dao.putCatalog(listOf(CatalogEntry(path, path, "", "试读 $number", searchable = "试读 $number")))
-            }
-            check(dao.findCatalog("试读").size == 206)
+                CatalogEntry(path, path, "", "试读 $number", searchable = "试读 $number", foldedTitle = "试读 $number")
+            } + listOf(
+                CatalogEntry("exact", "/chinese/book.pdf", "", "試讀", rank = 99999, searchable = "试读", foldedTitle = "试读"),
+                CatalogEntry("nav", "/chinese/", "", "返回", searchable = "试读"),
+                CatalogEntry("author", other, "", "作品", "试读", searchable = "作品 试读", foldedTitle = "作品")
+            ))
+            val started = SystemClock.elapsedRealtime()
+            val first = dao.findCatalog("试读", limit = 61)
+            Log.i("ArchiveDeviceTest", "10k catalog, first page: ${SystemClock.elapsedRealtime() - started} ms")
+            check(first.size == 61 && first.first().key == "exact")
+            check(dao.findCatalog("试读", offset = 60).first() == first.last())
+            check(dao.findCatalog("试读", offset = 10_002).single().key == "author")
+            check(dao.findCatalog("试读", format = "PDF").single().key == "exact")
+            dao.putCatalog(listOf(
+                CatalogEntry("volume", volume, "", "文集增补", kind = "directory", searchable = "文集增补", foldedTitle = "文集增补"),
+                CatalogEntry("volume#1", volume, "1", "文集", kind = "directory", searchable = "文集", foldedTitle = "文集"),
+                CatalogEntry("root", collection, "", "文集目录", kind = "directory", searchable = "文集目录", foldedTitle = "文集目录")
+            ))
+            check(dao.findDirectories("文集", 1, 0).single().key == "volume#1")
+            check(dao.findDirectories("文集", 2, 1).single().key == "root")
             check(dao.findCatalog("正文", "作者甲", collection).single().path == SamplePath)
             for (path in listOf(SamplePath, other)) dao.replaceParagraphs(path, sequence {
                 for (number in 0..160) yield(Paragraph(path = path, digest = digest(path), anchor = "p$number",
@@ -290,7 +345,8 @@ class DeviceRegression : Instrumentation() {
 
     private suspend fun mirrorPreview() {
         val app = targetContext.applicationContext as LibraryApp
-        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java).build()
+        val database = Room.inMemoryDatabaseBuilder(targetContext, LibraryDatabase::class.java)
+            .addAutoMigrationSpec(migration()).build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val http = ArchiveHttp(OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -310,6 +366,15 @@ class DeviceRegression : Instrumentation() {
             val task = dao.createTask(DownloadTask(key = ref.path, root = ref.path, title = "离线文献", updatedAt = now)).toInt()
             dao.putDownloadItems(listOf(DownloadItem(task, ref.path, "离线文献", digest = offline)))
             dao.putPage(SavedPage(ref.path, "离线文献", "ARTICLE", offline, "{}", MainSource.id, null, null, now, now, 1))
+            val root = "/chinese/fixtures/collection/"
+            val volume = root + "v1/"
+            val metadata = """{"chapters":[{"ref":{"path":"${ref.path}"},"title":"第一章"},{"ref":{"path":"${volume}2.htm"},"title":"第二章"}]}"""
+            dao.putPage(SavedPage(volume, "第一卷", "DIRECTORY", offline, metadata, "", null, null, now, now, 1))
+            dao.putDirectoryLinks(listOf(DirectoryLink(ref.path, volume, "第一卷"), DirectoryLink(volume, root, "文集")))
+            for (edition in listOf(volume, root)) {
+                check(archive.resumeChapters(ref.path, edition).map { it.title } == listOf("第一章", "第二章"))
+            }
+            check(archive.resumeChapters(ref.path, "/chinese/unrelated/").isEmpty())
             val online = archive.open(ref, selectedSource = source.id)
             check(online.onlinePreview && online.digest != offline && online.source == source.id)
             try {
@@ -376,7 +441,7 @@ class DeviceRegression : Instrumentation() {
     private suspend fun tabNavigation() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            awaitControl("浏览文库", text = true)
+            settledResult("浏览文库")
             val window = activity.window.decorView
             val width = window.width
             val y = window.height / 2
@@ -413,9 +478,74 @@ class DeviceRegression : Instrumentation() {
             check(kotlin.math.abs(result.top - restored.top) < 5) { "Search position changed: $result to $restored" }
             sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             awaitControl("浏览文库", text = true)
+            delay(550)
+            // Inject consecutive taps without waiting for a shell process between taps.
+            fun tapTab(x: Int) {
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x.toFloat(), bar.toFloat(), 0)
+                    try { sendPointerSync(event) } finally { event.recycle() }
+                }
+            }
+            tapTab(right)
+            delay(110)
+            tapTab(left)
+            delay(550)
+            awaitControl("浏览文库", text = true)
+            swipe(left, bar, right, bar)
+            tapTab(width / 2)
+            delay(850)
+            val afterShortcut = settledResult(author)
+            check(kotlin.math.abs(result.top - afterShortcut.top) < 5) {
+                "Rapid tab changes lost the search position: $result to $afterShortcut"
+            }
         } finally {
             runOnMainSync { activity.finish() }
             waitForIdleSync()
+        }
+    }
+
+    private suspend fun shelfSorting() {
+        val dao = (targetContext.applicationContext as LibraryApp).database.library()
+        val prefix = "/chinese/fixtures/${UUID.randomUUID()}"
+        val paths = listOf("$prefix-a.htm", "$prefix-b.epub")
+        val titles = listOf("B 阅读样本", "A 阅读样本")
+        var activity: Activity? = null
+        try {
+            val now = System.currentTimeMillis()
+            paths.forEachIndexed { index, path ->
+                dao.putFavorite(Favorite(path, path, "", titles[index], "", now - index))
+                dao.putPosition(ReadingPosition(path, path, titles[index], digest(path),
+                    if (index == 0) "p2" else "epub:1:p2", "", 0, now - index, if (index == 0) 35 else 100))
+            }
+            activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            settledResult("浏览文库")
+            val window = activity.window.decorView
+            var bar = 0
+            runOnMainSync {
+                val bottom = ViewCompat.getRootWindowInsets(window)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                bar = window.height - bottom - (30 * window.resources.displayMetrics.density).toInt()
+            }
+            swipe(window.width / 6, bar, window.width * 5 / 6, bar)
+            awaitControl("设置与备份")
+            fun firstAppearsBefore(first: Rect, second: Rect) =
+                first.top < second.top || first.top == second.top && first.left < second.left
+            check(firstAppearsBefore(settledResult(titles[0]), awaitControl(titles[1], true)))
+            awaitControl("《B 阅读样本》更多操作")
+            tap(awaitControl("排序，当前时间从新到旧"))
+            tap(awaitControl("按标题排序", text = true))
+            awaitControl("排序，当前按标题排序")
+            check(firstAppearsBefore(settledResult(titles[1]), awaitControl(titles[0], true)))
+            tap(awaitControl("最近阅读", text = true))
+            awaitControl("本章已读完", text = true)
+            tap(awaitControl("排序，当前时间从新到旧"))
+            tap(awaitControl("进度从高到低", text = true))
+            awaitControl("排序，当前进度从高到低")
+            check(firstAppearsBefore(settledResult("本章已读完"), awaitControl("本篇 35%", true)))
+        } finally {
+            runOnMainSync { activity?.finish() }
+            waitForIdleSync()
+            paths.forEach { dao.removeFavorite(it); dao.removePosition(it) }
         }
     }
 
@@ -462,6 +592,7 @@ class DeviceRegression : Instrumentation() {
                 <p id="one" data-reading-anchor>起始段落末尾</p><p id="two" data-reading-anchor>第二段的开头。正文注号〖1〗。</p>
                 <p id="inline" data-reading-anchor>正文中的行间注号①。</p><p>① 单独的行间说明。——编者注</p>
                 <p id="line" data-reading-anchor>第一行<br>第二行</p>
+                <p id="rare" data-reading-anchor>𠮷甲<span>𠮷乙</span>甲</p>
                 <p id="long" data-reading-anchor>""")
             append("这是用于语音续读的连续内容。".repeat(8_000))
             append("</p>")
@@ -522,11 +653,33 @@ class DeviceRegression : Instrumentation() {
                     })
                 """.trimIndent()) != "true") delay(80)
             }
+            // An anchor can resolve even if the compositor failed to draw the text.
+            val region = Rect()
+            runOnMainSync { check(view.getGlobalVisibleRect(region)) }
+            region.inset(region.width() / 4, region.height() / 3)
+            for (percent in listOf(15, 50, 80)) {
+                val location = JSONObject(javascript(view,
+                    "window.archiveReader.seekPercent($percent); window.archiveReader.position()"))
+                check(location.getString("anchor") == "long")
+                check(kotlin.math.abs(location.getInt("progress") - percent) <= 1)
+                delay(400)
+                checkContrast(Rect(region), "Long paragraph blank at $percent%", step = 3)
+            }
+            Log.i("ArchiveDeviceTest", "Long paragraph rendering checked")
             check(javascript(view, """window.archiveReader.go({anchor:"line",quote:"第一行 第二行"})""") == "true")
             check(javascript(view, """
                 (function () {
                     var reader = window.archiveReader;
-                    reader.marks([{anchor:'one', offset:4, selection:'末尾\n\n第二段'}]);
+                    var range = document.createRange();
+                    range.selectNodeContents(document.querySelector('#rare').lastChild);
+                    var selection = window.getSelection();
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    var saved = reader.selection();
+                    selection.removeAllRanges();
+                    if (saved.offset !== 4 || saved.selection !== '甲') return false;
+                    reader.marks([saved, {anchor:'one', offset:4, selection:'末尾\n\n第二段'}]);
+                    if (!document.querySelector('#rare span + mark')) return false;
                     return document.querySelector('#one mark').textContent === '末尾' &&
                         document.querySelector('#two mark').textContent === '第二段';
                 }())
@@ -560,8 +713,10 @@ class DeviceRegression : Instrumentation() {
                 }())
             """.trimIndent()) == "true")
         } finally {
+            Log.i("ArchiveDeviceTest", "Closing long paragraph WebView")
             runOnMainSync {
                 readerView(activity.window.decorView)?.let { reader ->
+                    reader.pauseForExit()
                     (reader.parent as? ViewGroup)?.removeView(reader)
                     reader.close()
                 }
@@ -713,6 +868,10 @@ class DeviceRegression : Instrumentation() {
     private suspend fun checkReaderToolbar() {
         val bounds = awaitControl("阅读操作")
         delay(500)
+        checkContrast(bounds, "Reader menu button is blank after opening the document")
+    }
+
+    private fun checkContrast(bounds: Rect, failure: String, step: Int = 1) {
         val snapshot = requireNotNull(uiAutomation.takeScreenshot())
         val screen = if (snapshot.config == Bitmap.Config.HARDWARE) {
             snapshot.copy(Bitmap.Config.ARGB_8888, false).also { snapshot.recycle() }
@@ -721,14 +880,14 @@ class DeviceRegression : Instrumentation() {
             check(bounds.intersect(0, 0, screen.width, screen.height))
             var darkest = 255
             var lightest = 0
-            for (y in bounds.top until bounds.bottom) {
-                for (x in bounds.left until bounds.right) {
+            for (y in bounds.top until bounds.bottom step step) {
+                for (x in bounds.left until bounds.right step step) {
                     val level = Color.green(screen.getPixel(x, y))
                     darkest = minOf(darkest, level)
                     lightest = maxOf(lightest, level)
                 }
             }
-            check(lightest - darkest > 60) { "Reader menu button is blank after opening the document" }
+            check(lightest - darkest > 60) { failure }
         } finally {
             screen.recycle()
         }
@@ -801,7 +960,7 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
-    private suspend fun oldWebViewPdf() {
+    private suspend fun pdfReading(enhanced: Boolean) {
         val app = targetContext.applicationContext as LibraryApp
         val dao = app.database.library()
         val path = "/chinese/fixtures/${UUID.randomUUID()}.pdf"
@@ -818,17 +977,27 @@ class DeviceRegression : Instrumentation() {
                 .setType("text/plain").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(Intent.EXTRA_TEXT, ArchiveRef(path).original)
             activity = startActivitySync(open)
-            val first = awaitPage(1)
-            val y = first.centerY()
-            swipe(first.left + first.width() * 4 / 5, y, first.left + first.width() / 5, y)
-            val second = awaitPage(2)
-            val x = second.centerX()
-            swipe(x, second.top + second.height() * 4 / 5, x, second.top + second.height() / 5)
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            while (SystemClock.uptimeMillis() < deadline &&
-                (app.library.mostRecent(path)?.offset ?: 0) == 0) SystemClock.sleep(100)
-            val saved = app.library.mostRecent(path)
-            check(saved?.anchor == "pdf:1" && saved.offset > 0) { "Page two and its scroll must be persisted" }
+            withTimeout(25_000) {
+                while (app.library.mostRecent(path)?.progress != 50) delay(100)
+            }
+            if (enhanced) {
+                awaitControl("阅读设置")
+                tap(awaitControl("下一页"))
+            } else {
+                val first = awaitPage(1)
+                val y = first.centerY()
+                swipe(first.left + first.width() * 4 / 5, y, first.left + first.width() / 5, y)
+                val second = awaitPage(2)
+                val x = second.centerX()
+                swipe(x, second.top + second.height() * 4 / 5, x, second.top + second.height() / 5)
+            }
+            withTimeout(10_000) {
+                while (true) {
+                    val saved = app.library.mostRecent(path)
+                    if (saved?.anchor == "pdf:1" && saved.progress == 100 && (enhanced || saved.offset > 0)) break
+                    delay(100)
+                }
+            }
             val bookmark = requireNotNull(accessible(uiAutomation.rootInActiveWindow, "添加 PDF 书签"))
             check(bookmark.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             withTimeout(6_000) {

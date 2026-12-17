@@ -24,6 +24,7 @@ internal val LocalBookTransition = compositionLocalOf<SharedTransitionScope?> { 
 
 @Composable
 internal fun Modifier.sharedCover(path: String): Modifier {
+    LocalTabPage.current?.let { page -> return with(page) { tabCover(path) } }
     val transition = LocalBookTransition.current ?: return this
     val motion = LocalMotion.current
     if (!motion.moves || path.isBlank()) return this

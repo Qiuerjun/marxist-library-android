@@ -47,8 +47,9 @@ internal data class PdfSlice(val start: Long, val end: Long) {
 }
 
 // Keep the zero-based "pdf:" anchors already saved by the original Android reader.
-internal data class PdfPosition(val page: Int = 1, val offset: Int = 0) {
+internal data class PdfPosition(val page: Int = 1, val offset: Int = 0, val count: Int = 0) {
     val anchor get() = "pdf:${page - 1}"
+    val progress get() = if (page in 1..count) (page * 100L / count).toInt() else null
 
     companion object {
         fun from(anchor: String, offset: Int): PdfPosition {

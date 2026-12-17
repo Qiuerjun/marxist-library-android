@@ -85,7 +85,7 @@ internal fun BasicPdfScreen(
         if (number == shownPage) return
         page = number
         offset = 0
-        onPosition(PdfPosition(number))
+        onPosition(PdfPosition(number, count = book?.count ?: 0))
     }
     val bitmap by key(book, shownPage) {
         produceState<Result<Bitmap>?>(null) {
@@ -94,7 +94,7 @@ internal fun BasicPdfScreen(
     }
     LaunchedEffect(book, shownPage, bitmap) {
         if (bitmap?.isSuccess == true) {
-            onPosition(PdfPosition(shownPage, if (shownPage == page) offset else 0))
+            onPosition(PdfPosition(shownPage, if (shownPage == page) offset else 0, book?.count ?: 0))
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -117,7 +117,7 @@ internal fun BasicPdfScreen(
                                 scroll.value.takeIf { !scroll.isScrollInProgress && scroll.maxValue != Int.MAX_VALUE }
                             }.filterNotNull().collect { top ->
                                 offset = (top / heightPx * 10_000).toInt().coerceIn(0, 10_000)
-                                onPosition(PdfPosition(shownPage, offset))
+                                onPosition(PdfPosition(shownPage, offset, book?.count ?: 0))
                             }
                         }
                         val motion = LocalMotion.current

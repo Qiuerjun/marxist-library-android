@@ -111,13 +111,14 @@ fun DocumentScreen(
         mutableStateOf(if (route.textOnly || route.anchor.isNotBlank()) null else model.archive.seedPreview(route.ref))
     }
     var entry by remember(route) { mutableStateOf<CatalogEntry?>(null) }
-    var siblings by remember(route.parent) { mutableStateOf(emptyList<Chapter>()) }
+    var siblings by remember(route.parent, route.edition, route.path) { mutableStateOf(emptyList<Chapter>()) }
     var problem by remember(route) { mutableStateOf<String?>(null) }
     val opening = remember(route, reload, selectedSource) { MutableStateFlow<ArchiveProgress?>(ArchiveProgress(ArchiveStage.CACHE)) }
     val progress by opening.collectAsStateWithLifecycle()
     val title = page?.title ?: route.title.ifBlank { "文献" }
-    val favoriteFlow = model.library.favorites.collectAsStateWithLifecycle(initialValue = emptyList())
-    val favorite = favoriteFlow.value.any { it.path == route.path }
+    val favoriteAnchor by remember(model, route.path) { model.library.favoriteAnchor(route.path) }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val favorite = favoriteAnchor != null
     var notificationAsked by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -139,15 +140,14 @@ fun DocumentScreen(
             opening.value = null
         }
     }
-    LaunchedEffect(route.parent) {
-        if (route.parent.isNotEmpty()) {
-            try {
-                siblings = model.archive.open(ArchiveRef(route.parent)).chapters
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                siblings = emptyList()
-            }
+    LaunchedEffect(route.parent, route.edition, route.path) {
+        siblings = try {
+            if (route.parent.isNotEmpty()) model.archive.open(ArchiveRef(route.parent)).chapters
+            else model.archive.resumeChapters(route.path, route.edition)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -170,9 +170,9 @@ fun DocumentScreen(
     }
 
     fun toggleFavorite(current: OpenPage) {
+        val anchor = favoriteAnchor.orEmpty()
         model.action {
-            val key = if (favorite) favoriteFlow.value.first { it.path == current.ref.path }.anchor else ""
-            model.library.favorite(ArchiveRef(current.ref.path, key), entry?.title ?: current.title,
+            model.library.favorite(ArchiveRef(route.path, anchor), entry?.title ?: current.title,
                 entry?.author.orEmpty(), !favorite)
             model.notice(if (favorite) "已取消收藏" else "已收藏")
         }
@@ -247,7 +247,8 @@ fun DocumentScreen(
                 openOriginalPage, pickSource)
         current.format == PageFormat.ARTICLE || (route.textOnly || route.anchor.isNotBlank()) && current.file != null ->
             ArticleScreen(model, current, route, siblings, back, ::sibling, open, { addDownloads(current) },
-                { toggleFavorite(current) }, favorite, openOriginalPage, pickSource)
+                { toggleFavorite(current) }, favorite, openOriginalPage, pickSource,
+                retry = { page = null; reload++ })
         else -> {
             val independent = entry?.category == "作者" || route.path == "/chinese/" || entry?.category == "专题"
             val trail by produceState(

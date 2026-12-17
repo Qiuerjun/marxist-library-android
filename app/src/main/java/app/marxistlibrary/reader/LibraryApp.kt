@@ -42,7 +42,10 @@ import java.util.concurrent.TimeUnit
 
 class LibraryApp : Application(), Configuration.Provider {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database by lazy { Room.databaseBuilder(this, LibraryDatabase::class.java, "archive.db").build() }
+    val database by lazy {
+        Room.databaseBuilder(this, LibraryDatabase::class.java, "archive.db")
+            .addAutoMigrationSpec(IndexCatalogTitles(chinese)).build()
+    }
     val settings by lazy { Settings(this) }
     val chinese by lazy { assets.open("chinese-variants.tsv").bufferedReader().useLines(ChineseText::fromLines) }
     val mirrors by lazy { Mirrors(this, database.library(), settings, http) }

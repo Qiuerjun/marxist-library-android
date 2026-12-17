@@ -87,7 +87,7 @@ function readingLocation() {
     const sheet = viewer.getPageView(page - 1)?.div;
     const bounds = sheet?.getBoundingClientRect();
     const fraction = bounds?.height ? (surface.getBoundingClientRect().top - bounds.top) / bounds.height : 0;
-    return { page, offset: Math.round(Math.max(0, Math.min(1, fraction)) * 10_000) };
+    return { page, count: publication.numPages, offset: Math.round(Math.max(0, Math.min(1, fraction)) * 10_000) };
 }
 
 function readingPage() {

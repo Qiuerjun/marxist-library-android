@@ -22,7 +22,7 @@ class SeedCatalog(context: Context, private val chinese: ChineseText) {
                     val title = fields[2]
                     val kind = if (category in listOf("作者", "全集", "专题", "词典", "目录")) "directory" else "document"
                     val entry = CatalogEntry(ref.key, ref.path, ref.anchor, title, author, category, kind, order,
-                        chinese.fold("$title $author $category"))
+                        chinese.fold("$title $author $category"), chinese.fold(title))
                     Item(fields[0], entry)
                 }.toList()
         }

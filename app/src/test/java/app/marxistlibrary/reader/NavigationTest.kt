@@ -1,6 +1,7 @@
 package app.marxistlibrary.reader
 
 import app.marxistlibrary.reader.ui.finishBack
+import app.marxistlibrary.reader.ui.highlightedTab
 import app.marxistlibrary.reader.ui.tabPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationTest {
+    @Test fun directSwitchPassesOverSearchWithoutSelectingIt() {
+        assertEquals(0, highlightedTab(.91f, crossing = true, dragging = false))
+        assertEquals(2, highlightedTab(1.08f, crossing = true, dragging = false))
+        assertEquals(1, highlightedTab(.91f, crossing = true, dragging = true))
+        assertEquals(1, highlightedTab(1.08f, crossing = false, dragging = false))
+    }
+
     @Test fun dragTracksTabCentersAndClampsOutsideTheBar() {
         assertEquals(0f, tabPosition(-30f, 720, 3, false), .001f)
         assertEquals(.5f, tabPosition(240f, 720, 3, false), .001f)

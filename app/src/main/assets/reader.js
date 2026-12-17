@@ -80,12 +80,41 @@
         }) || blocks[blocks.length - 1];
     }
 
+    // Backups count Unicode code points. DOM ranges count UTF-16 units. Only surrogate
+    // pairs change the offset, so avoid allocating an array per character on every scroll.
+    function pointCount(text, end) {
+        var pairs = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
+        var count = end;
+        while (pairs.test(text) && pairs.lastIndex <= end) count--;
+        return count;
+    }
+
+    function unitOffset(text, points) {
+        var pairs = /[\uD800-\uDBFF][\uDC00-\uDFFF]/g;
+        var end = points;
+        while (pairs.test(text) && pairs.lastIndex - 2 < end) end++;
+        return Math.min(text.length, end);
+    }
+
+    function quoteStart(block) {
+        var text = block.textContent;
+        var size = 192;
+        var quote = normalized(text.slice(0, size));
+        while (quote.length < 90 && size < text.length) {
+            size *= 2;
+            quote = normalized(text.slice(0, size));
+        }
+        return quote.slice(0, 90).replace(/[\uD800-\uDBFF]$/, '');
+    }
+
     function offsetInside(block, node, offset) {
         if (!node || !block.contains(node)) return 0;
+        if (node === block.firstChild && node.nodeType === Node.TEXT_NODE) return pointCount(node.data, offset);
         var prefix = document.createRange();
         prefix.selectNodeContents(block);
         prefix.setEnd(node, offset);
-        return Array.from(prefix.toString()).length;
+        var text = prefix.toString();
+        return pointCount(text, text.length);
     }
 
     function locate() {
@@ -102,7 +131,7 @@
         var probe = (bounds.top < 0 || paged && block.getBoundingClientRect().left < 0) && document.caretRangeFromPoint
             ? document.caretRangeFromPoint(bounds.left + 2, y) : null;
         var offset = probe ? offsetInside(block, probe.startContainer, probe.startOffset) : 0;
-        return {anchor: block.id, quote: normalized(block.textContent).slice(0, 90), offset: offset};
+        return {anchor: block.id, quote: quoteStart(block), offset: offset};
     }
 
     function fragment(value) {
@@ -158,31 +187,36 @@
         var block = target(location);
         if (!block) return false;
         var destination = landing(block);
-        reveal(destination);
         if (paged) lastPageAnchor = location;
         var left = location.offset || 0;
         if (!left) {
+            reveal(destination);
             var section = sections.find(function (item) { return item.id === location.anchor || item.node === destination; });
             if (section && !location.quote) sectionJump = {section: section, y: paged ? window.scrollX : window.scrollY};
             return true;
         }
+        // Jump directly to the saved character, without first painting the paragraph's first page.
+        var panel = destination.closest('details');
+        if (panel) panel.open = true;
         var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
         var node;
         while ((node = walker.nextNode())) {
-            var characters = Array.from(node.nodeValue);
-            if (left < characters.length) {
-                var start = characters.slice(0, left).join('').length;
-                var end = start + characters[left].length;
+            var text = node.data;
+            var start = unitOffset(text, left);
+            if (start < text.length) {
+                var end = start + (text.codePointAt(start) > 0xffff ? 2 : 1);
                 var range = document.createRange();
                 range.setStart(node, start);
                 range.setEnd(node, end);
                 var character = range.getBoundingClientRect();
+                if (!character.height) break;
                 if (paged) showRect(character);
-                else if (character.height) window.scrollBy(0, character.top - 5);
-                break;
+                else window.scrollBy(0, character.top - 5);
+                return true;
             }
-            left -= characters.length;
+            left -= pointCount(text, text.length);
         }
+        reveal(destination);
         return true;
     }
 
@@ -243,7 +277,7 @@
         var block = element && element.closest('[data-reading-anchor]');
         var location = block ? {
             anchor: block.id,
-            quote: normalized(block.textContent).slice(0, 90),
+            quote: quoteStart(block),
             offset: offsetInside(block, start, range.startOffset)
         } : locate();
         location.selection = picked.toString().trim().slice(0, 10000);
@@ -297,7 +331,7 @@
             var block = target(item);
             if (!block || !item.selection) return;
             var text = block.textContent;
-            var stored = Array.from(text).slice(0, item.offset || 0).join('').length;
+            var stored = unitOffset(text, item.offset || 0);
             var spans = matchingSpans(block, stored, item.selection);
             var exact = text.indexOf(item.selection);
             if (!spans.length && exact >= 0) spans = matchingSpans(block, exact, item.selection);

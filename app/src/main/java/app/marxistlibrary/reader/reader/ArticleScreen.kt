@@ -55,6 +55,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.LocalIndication
 import app.marxistlibrary.reader.ui.LibrarySheet
 import app.marxistlibrary.reader.ui.pressScale
@@ -123,9 +125,16 @@ import kotlinx.coroutines.withContext
 private fun ReaderTool(modifier: Modifier, glyph: Glyph, label: String, enabled: Boolean = true, action: () -> Unit) {
     val color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
     val source = remember { MutableInteractionSource() }
-    Column(modifier.pressScale(source, .93f).clickable(interactionSource = source, indication = LocalIndication.current,
+    val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() < 480.dp }
+    val button = modifier.pressScale(source, .91f).clip(RoundedCornerShape(20.dp))
+        .clickable(interactionSource = source, indication = LocalIndication.current,
         enabled = enabled, role = Role.Button, onClick = action)
-        .heightIn(min = 48.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        .heightIn(min = 48.dp).padding(vertical = 4.dp)
+    if (compact) Row(button, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+        GlyphIcon(glyph, size = 20.dp, color = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+    } else Column(button, horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
         GlyphIcon(glyph, size = 20.dp, color = color)
         Text(label, style = MaterialTheme.typography.labelMedium, color = color)
@@ -136,21 +145,23 @@ private fun ReaderTool(modifier: Modifier, glyph: Glyph, label: String, enabled:
 fun ArticleScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, siblings: List<Chapter>,
     back: () -> Unit, replace: (Chapter) -> Unit, open: (DocumentRoute) -> Unit, download: () -> Unit,
-    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit, chooseSource: () -> Unit
+    favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit, chooseSource: () -> Unit, retry: () -> Unit
 ) {
     val context = LocalContext.current
     val html by key(page.ref.path, page.digest) {
-        produceState<String?>(null) {
+        produceState<Result<String>?>(null) {
             value = withContext(Dispatchers.IO) {
                 val name = page.title.htmlEncode()
                 val address = page.ref.original.htmlEncode()
                 val attribution = page.details.attribution.htmlEncode()
                 val rights = page.details.rights.htmlEncode()
-                page.file?.takeIf { it.isFile }?.readText()?.let { html ->
-                    if (html.contains("<br", ignoreCase = true)) ArchiveMarkup.readingBody(html).html() else html
-                }?.plus(
-                    """<div class="source-credit"><p>来源 <a href="$address">Marxists Internet Archive</a></p><p>$name $attribution $rights</p></div>"""
-                )
+                val source = try {
+                    page.file?.readText() ?: throw java.io.IOException("正文文件缺失")
+                } catch (failure: java.io.IOException) {
+                    return@withContext Result.failure(failure)
+                }
+                val body = if (source.contains("<br", ignoreCase = true)) ArchiveMarkup.readingBody(source).html() else source
+                Result.success(body + """<div class="source-credit"><p>来源 <a href="$address">Marxists Internet Archive</a></p><p>$name $attribution $rights</p></div>""")
             }
         }
     }
@@ -159,11 +170,16 @@ fun ArticleScreen(
     LaunchedEffect(page.digest) { recoveredImages = model.archive.warmIllustrations(page) }
     val currentIndex = siblings.indexOfFirst { it.ref.key == route.ref.key }.takeIf { it >= 0 }
         ?: siblings.indexOfFirst { it.ref.path == route.path }
-    val content = html
+    val content = html?.getOrNull()
     if (content == null) {
         Column {
             Toolbar(route.title.ifBlank { page.title }, back)
-            LoadingPanel("正在排版正文")
+            if (html?.isFailure == true) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    MessagePanel("无法读取本地正文", "请检查存储空间或重新获取文献。", "重新获取", retry,
+                        "打开原网页", openOriginal)
+                }
+            } else LoadingPanel("正在排版正文")
         }
         return
     }
@@ -337,6 +353,7 @@ fun TextReader(
 
     fun returnToLibrary() = capture {
         returning = true
+        browser?.pauseForExit()
         back()
     }
 
@@ -357,7 +374,10 @@ fun TextReader(
     val currentCapture by rememberUpdatedState(browser)
     DisposableEffect(lifecycle, route, page.digest, anchorPrefix) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) returning = false
+            if (event == Lifecycle.Event.ON_RESUME && returning) {
+                currentCapture?.resumeAfterExit()
+                returning = false
+            }
             if (event == Lifecycle.Event.ON_PAUSE) {
                 speaker?.pause()
                 // Navigation may resize the outgoing WebView after we saved its last visible line.
@@ -411,6 +431,7 @@ fun TextReader(
             exit = fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs)) { if (motion.moves) -it else 0 }) {
             Toolbar(title, back = ::returnToLibrary) {
                 val scale by animateFloatAsState(if (marked && motion.moves) 1.18f else 1f, tween(motion.duration(200)))
+                val markPress = remember { MutableInteractionSource() }
                 IconButton(onClick = {
                     browser?.capture { anchor ->
                         if (anchor != null) model.action {
@@ -419,7 +440,7 @@ fun TextReader(
                             model.notice("已添加书签")
                         }
                     }
-                }, modifier = Modifier.scale(scale)) {
+                }, interactionSource = markPress, modifier = Modifier.pressScale(markPress, .91f).scale(scale)) {
                     GlyphIcon(if (marked) Glyph.SAVED else Glyph.MARK, "添加书签",
                         color = if (marked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
@@ -548,7 +569,8 @@ fun TextReader(
                 if (readingLocation != null) {
                     LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
                 } else HorizontalDivider()
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp),
+                val compact = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() < 480.dp }
+                if (!compact) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(currentLabel, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

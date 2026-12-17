@@ -53,6 +53,7 @@ import app.marxistlibrary.reader.sources.ArchiveRef
 import app.marxistlibrary.reader.ui.DocumentScreen
 import app.marxistlibrary.reader.ui.DownloadScreen
 import app.marxistlibrary.reader.ui.LibraryNavigation
+import app.marxistlibrary.reader.ui.TabNavigation
 import app.marxistlibrary.reader.ui.LibraryTheme
 import app.marxistlibrary.reader.ui.LocalAppDark
 import app.marxistlibrary.reader.ui.OriginalPageScreen
@@ -205,14 +206,15 @@ class MainActivity : ComponentActivity() {
                             },
                             entryProvider = entryProvider {
                                 entry<CatalogRoute> {
+                                    val navigation = remember(pager) { TabNavigation(pager) }
                                     // Keep the home layout at the same height throughout a predictive return.
                                     Column(Modifier.fillMaxSize()) {
                                         Box(Modifier.weight(1f)) {
-                                            LibraryPages(pager, current == CatalogRoute, model, ::open,
-                                                { open(DownloadRoute(it)) }, { open(SettingsRoute()) })
+                                            LibraryPages(navigation, current == CatalogRoute, model, ::open,
+                                                { open(DownloadRoute(it)) }, { open(SettingsRoute(it)) })
                                             if (current == CatalogRoute) SnackbarHost(notices, Modifier.align(Alignment.BottomCenter))
                                         }
-                                        LibraryNavigation(pager)
+                                        LibraryNavigation(navigation)
                                     }
                                 }
                                 entry<SearchRoute> { route ->

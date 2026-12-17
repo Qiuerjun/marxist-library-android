@@ -7,6 +7,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.width
@@ -55,6 +60,8 @@ import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.ParagraphMatch
 import app.marxistlibrary.reader.openWebsite
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 private const val ResultsPerPage = 60
@@ -85,7 +92,7 @@ fun SearchScreen(
         model.action { model.settings.rememberSearch(text) }
     }
     var page by rememberSaveable(query, body, author, collection, kind) { mutableIntStateOf(0) }
-    val readerPage = if (body) page else 0
+    val readerPage = page
     val needsTerm = remember(body, query) {
         body && query.isNotBlank() && model.app.chinese.run { matchQuery(fold(query)).isBlank() }
     }
@@ -103,13 +110,14 @@ fun SearchScreen(
         if (active) {
             working = true
             try {
-                delay(160)
+                if (readerPage == 0 && query.isNotBlank()) delay(160)
                 if (body) {
                     paragraphs = model.archive.findParagraphs(query, author, collection, ResultsPerPage + 1, readerPage * ResultsPerPage)
                     if (paragraphs.isEmpty() && readerPage > 0) page = 0
                 } else {
-                    entries = model.archive.findCatalog(query, author, collection, format = kind)
-                    page = page.coerceAtMost(entries.lastIndex.coerceAtLeast(0) / ResultsPerPage)
+                    entries = model.archive.findCatalog(query, author, collection, format = kind,
+                        limit = ResultsPerPage + 1, offset = readerPage * ResultsPerPage)
+                    if (entries.isEmpty() && readerPage > 0) page = 0
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -121,9 +129,14 @@ fun SearchScreen(
         }
     }
     val applied = listOfNotNull(author.ifBlank { null }, collectionTitle.ifBlank { null }, kind?.label)
-    val next = if (body) paragraphs.size > ResultsPerPage else entries.size > (page + 1) * ResultsPerPage
+    val next = (if (body) paragraphs.size else entries.size) > ResultsPerPage
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).swipeBack(back != null)) {
-        Toolbar("搜索", back) { IconAction(Glyph.SETTINGS, "设置", action = settings) }
+        // Leave room for the first match above the keyboard. Keep the directory's back button.
+        if (typing && back == null) Spacer(Modifier.statusBarsPadding())
+        else Toolbar("搜索", back) { IconAction(Glyph.SETTINGS, "设置", action = settings) }
         LazyColumn(Modifier.weight(1f).reveal(body to page, if (body) 1 else -1), state = if (working) loadingScroll else scroll,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             item("query") {
@@ -159,7 +172,7 @@ fun SearchScreen(
                     if (collection.isNotEmpty()) AssistChip({ collection = ""; collectionTitle = "" }, { Text("$collectionTitle ×") })
                     if (kind != null) AssistChip({ format = null }, { Text("${kind.label} ×") })
                 }
-                Text(if (body) "全库已有 $coverage 篇离线正文索引" else "全库已收录 $coverage 条书目", Modifier.padding(vertical = 10.dp),
+                if (!typing) Text(if (body) "全库已有 $coverage 篇离线正文索引" else "全库已收录 $coverage 条书目", Modifier.padding(vertical = 10.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             when {
@@ -186,7 +199,7 @@ fun SearchScreen(
                             quote = paragraph.text.take(75), digest = paragraph.digest))
                     }
                 }
-                else -> items(entries.asSequence().drop(page * ResultsPerPage).take(ResultsPerPage).toList(), key = { it.key }) { entry ->
+                else -> items(entries.take(ResultsPerPage), key = { it.key }) { entry ->
                     EntryRow(entry.title, listOf(entry.author, entry.category).filter(String::isNotBlank).joinToString(" · ")) {
                         submit()
                         open(entry.route())
@@ -238,6 +251,8 @@ fun SearchScreen(
 private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit, search: (String) -> Unit) {
     val recent = model.recent.collectAsStateWithLifecycle().value.orEmpty()
     val seeds = remember(model) { model.archive.seedEntries() }
+    val authors = remember(seeds) { seeds.asSequence().filter { it.category == "作者" }.take(6).toList() }
+    val featured = remember(seeds) { seeds.asSequence().filter { it.category == "推荐" }.take(4).toList() }
     val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
     if (history.first && history.second.isNotEmpty()) {
         SectionTitle("最近搜索", "清空") { model.action { model.settings.clearSearches() } }
@@ -249,7 +264,7 @@ private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit
     }
     SectionTitle("常用作者")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        seeds.filter { it.category == "作者" }.take(6).forEach { entry ->
+        authors.forEach { entry ->
             Surface(onClick = { search(entry.title) }, shape = RoundedCornerShape(10.dp)) {
                 Text(entry.title, Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 14.dp),
                     style = MaterialTheme.typography.bodyMedium)
@@ -265,7 +280,7 @@ private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit
         }
     } else {
         SectionTitle("经典文献")
-        seeds.filter { it.category == "推荐" }.take(4).forEach { entry ->
+        featured.forEach { entry ->
             EntryRow(entry.title, entry.author) { open(entry.route()) }
         }
     }
@@ -277,19 +292,25 @@ private fun SearchFilter(model: LibraryModel, byAuthor: Boolean, dismiss: () -> 
     val authors by produceState(emptyList<String>(), model, byAuthor) {
         if (byAuthor) value = model.archive.catalogAuthors()
     }
-    val collections by produceState(emptyList<CatalogEntry>(), model, byAuthor, query) {
+    var collectionPage by rememberSaveable(query) { mutableIntStateOf(0) }
+    val collections by produceState(emptyList<CatalogEntry>(), model, byAuthor, query, collectionPage) {
+        value = emptyList()
         if (!byAuthor) {
-            delay(120)
-            value = model.archive.findCatalog(query, directoriesOnly = true).distinctBy { it.path }
+            if (collectionPage == 0) delay(120)
+            value = model.archive.findDirectories(query, limit = ResultsPerPage + 1,
+                offset = collectionPage * ResultsPerPage)
         }
     }
-    val names = remember(authors, query) {
-        val keyword = model.app.chinese.fold(query)
-        if (keyword.isBlank()) authors else authors.filter { keyword in model.app.chinese.fold(it) }
+    val names by produceState(emptyList<String>(), authors, query) {
+        value = withContext(Dispatchers.Default) {
+            val keyword = model.app.chinese.fold(query)
+            if (keyword.isBlank()) authors else authors.filter { keyword in model.app.chinese.fold(it) }
+        }
     }
     AlertDialog(onDismissRequest = dismiss,
         text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                state = remember(query, collectionPage) { LazyListState() }) {
                 item {
                     SectionTitle(if (byAuthor) "筛选作者" else "筛选文集和目录")
                     OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
@@ -298,8 +319,16 @@ private fun SearchFilter(model: LibraryModel, byAuthor: Boolean, dismiss: () -> 
                 item { EntryRow(if (byAuthor) "全部作者" else "全部文集") { select("", "") } }
                 if (byAuthor) {
                     items(names, key = { it }) { name -> EntryRow(name) { select("", name) } }
-                } else items(collections, key = { it.path }) { entry ->
-                    EntryRow(entry.title, entry.author) { select(entry.path, entry.title) }
+                } else {
+                    items(collections.take(ResultsPerPage), key = { it.path }) { entry ->
+                        EntryRow(entry.title, entry.author) { select(entry.path, entry.title) }
+                    }
+                    if (collectionPage > 0 || collections.size > ResultsPerPage) item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton({ collectionPage-- }, enabled = collectionPage > 0) { Text("上一页") }
+                            TextButton({ collectionPage++ }, enabled = collections.size > ResultsPerPage) { Text("下一页") }
+                        }
+                    }
                 }
             }
         },

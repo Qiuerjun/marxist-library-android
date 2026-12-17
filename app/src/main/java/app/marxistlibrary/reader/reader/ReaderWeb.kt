@@ -62,6 +62,7 @@ class ReaderWeb(
     private val onToggleTools: (hideOnly: Boolean) -> Unit = {}
 ) : WebView(context) {
     private var positionQueued = false
+    private var exiting = false
     private val readScroll = Runnable { reportPosition() }
     private val highlightId = View.generateViewId()
     private val noteId = View.generateViewId()
@@ -69,7 +70,8 @@ class ReaderWeb(
     private var ready = false
     private var rendererGone = false
     private var closed = false
-    private val template = document(title, html)
+    // The asset handler runs on WebView's request thread. Keep UTF-8 encoding off the UI thread.
+    private val template by lazy { document(title, html) }
 
     init {
         // A wrap-content WebView can size 100vh to the whole article instead of the visible page.
@@ -138,7 +140,7 @@ class ReaderWeb(
             }
         }
         setOnScrollChangeListener { _, _, _, _, _ ->
-            if (ready && !positionQueued) {
+            if (ready && !exiting && !positionQueued) {
                 positionQueued = true
                 postDelayed(readScroll, 140)
             }
@@ -172,7 +174,7 @@ class ReaderWeb(
     private fun reportPosition() {
         removeCallbacks(readScroll)
         positionQueued = false
-        readLocation { it?.let(onPosition) }
+        if (!exiting) readLocation { if (!exiting) it?.let(onPosition) }
     }
 
     fun selection(deliver: (ReaderSelection?) -> Unit) {
@@ -249,6 +251,18 @@ class ReaderWeb(
     fun returnFromFootnote() = script("returnFromFootnote()") { reportPosition() }
 
     fun retryImages() = script("reloadImages()")
+
+    fun pauseForExit() {
+        exiting = true
+        removeCallbacks(readScroll)
+        positionQueued = false
+        if (ready) onPause()
+    }
+
+    fun resumeAfterExit() {
+        exiting = false
+        if (ready) onResume()
+    }
 
     fun close() {
         if (closed) return

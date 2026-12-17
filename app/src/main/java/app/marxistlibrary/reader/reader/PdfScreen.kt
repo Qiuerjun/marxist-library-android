@@ -58,8 +58,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 private val positionSaver = listSaver<PdfPosition?, Int>(
-    save = { position -> position?.let { listOf(it.page, it.offset) }.orEmpty() },
-    restore = { PdfPosition(it[0], it[1]) }
+    save = { position -> position?.let { listOf(it.page, it.offset, it.count) }.orEmpty() },
+    restore = { PdfPosition(it[0], it[1], it.getOrNull(2) ?: 0) }
 )
 
 // AttachmentScreen opens the file once. Both PDF engines share its toolbar and reading position.
@@ -98,7 +98,7 @@ internal fun PdfScreen(
 
     fun record(value: PdfPosition, time: Long = System.currentTimeMillis()) =
         ReadingPosition(route.edition, route.path, title, page.digest,
-            value.anchor, "第 ${value.page} 页", value.offset, time)
+            value.anchor, "第 ${value.page} 页", value.offset, time, value.progress)
 
     fun store(value: PdfPosition, time: Long = System.currentTimeMillis()) {
         model.action { model.library.save(record(value, time)) }
@@ -124,7 +124,7 @@ internal fun PdfScreen(
     fun resumeAt(): PdfPosition {
         val previous = location ?: opening ?: PdfPosition()
         val pending = (render as? PdfRender.Page)?.takeUnless { it.painted }
-        return if (pending == null || pending.number == previous.page) previous else PdfPosition(pending.number)
+        return if (pending == null || pending.number == previous.page) previous else PdfPosition(pending.number, count = previous.count)
     }
 
     fun openBasic() {

@@ -4,7 +4,6 @@ import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.catalog.directoryAncestors
 import app.marxistlibrary.reader.catalog.mirrorReadTimeout
-import app.marxistlibrary.reader.catalog.rankCatalog
 import app.marxistlibrary.reader.search.ChineseText
 import app.marxistlibrary.reader.sources.ArchiveHttp
 import app.marxistlibrary.reader.sources.ArchiveProblem
@@ -45,11 +44,13 @@ class ArchiveTest {
     }
 
     @Test
-    fun traditionalExactTitleRanksAheadOfHundredsOfPartialMatches() {
-        val entries = (1..200).map { index -> CatalogEntry("$index", "/chinese/research.htm", "", "资本论研究 $index") }
-        val exact = CatalogEntry("exact", "/chinese/book.htm", "", "資本論")
-        val chinese = ChineseText(mapOf('資'.code to "资", '論'.code to "论"))
-        assertEquals(exact, rankCatalog(entries + exact, "资本论", chinese::fold).first())
+    fun catalogFormatUsesSameRulesForFiltersAndLegacyUrls() {
+        fun format(path: String, title: String = "文献", kind: String = "document") =
+            CatalogEntry(path, path, "", title, kind = kind).searchFormat
+        assertEquals("PDF", format("/chinese/book.PDF?source=test"))
+        assertEquals("DIRECTORY", format("/chinese/index-2.htm"))
+        assertEquals("DIRECTORY", format("/chinese/notes.htm", kind = "directory"))
+        assertEquals("", format("/chinese/index.htm", "返回首页"))
     }
 
     @Test

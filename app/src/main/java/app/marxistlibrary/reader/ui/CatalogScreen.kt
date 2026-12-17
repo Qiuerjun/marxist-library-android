@@ -248,10 +248,14 @@ private fun Featured(
                 if (descriptor.isNotBlank()) Text(if (info?.chapter == true) descriptor.replaceFirst(" · ", "\n") else descriptor, style = MaterialTheme.typography.bodyMedium, maxLines = 3,
                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 position?.progress?.let { percent ->
+                    val scope = when {
+                        position.anchor.startsWith("pdf:") -> "全书"
+                        info?.chapter == true || position.anchor.startsWith("epub:") -> "本章"
+                        else -> "本篇"
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f), drawStopIndicator = {})
-                        Text("${if (info?.chapter == true || position.path.endsWith(".epub", true)) "本章" else "本篇"} $percent%",
-                            style = MaterialTheme.typography.labelMedium)
+                        Text("$scope $percent%", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
