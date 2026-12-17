@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -64,7 +65,7 @@ import app.marxistlibrary.reader.sources.ArchiveRef
 import java.time.Instant
 
 @Composable
-fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) -> Unit, settings: () -> Unit) {
+fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) -> Unit, settings: () -> Unit, active: Boolean) {
     val tabs = listOf("收藏", "书签与笔记", "最近阅读", "下载")
     var selected by rememberSaveable { mutableStateOf(tabs.first()) }
     var direction by remember { mutableStateOf(0) }
@@ -94,7 +95,8 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     var confirm by remember(selected, typeFilter) { mutableStateOf(false) }
     val operation = if (selected == "收藏") "取消收藏" else "移除最近阅读"
     fun toggle(key: String) { picked = if (key in picked) picked - key else picked + key }
-    BackHandler(picked.isNotEmpty()) { picked = emptySet() }
+    LaunchedEffect(active) { if (!active) picked = emptySet() }
+    BackHandler(active && picked.isNotEmpty()) { picked = emptySet() }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
         title = { Text("$operation（${picked.size} 项）") },
         text = { Text(if (selected == "收藏") "保留阅读进度、笔记和下载。" else "这些文献的阅读进度也会被清除，保留收藏、笔记和下载。") },
@@ -337,7 +339,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
         .collectAsStateWithLifecycle(initialValue = null to false)
     val items by remember(model, id) { model.downloads.items(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val transfers by model.downloads.transfers.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).swipeBack()) {
         Toolbar("离线下载", back)
         val (entry, checked) = lookup
         if (entry == null) {
@@ -370,7 +372,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                     }
                 }
                 else if (entry.state == "RUNNING") LoadingPanel("正在准备文献")
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp).horizontalScroll(rememberScrollState()),
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp).horizontalControl().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (entry.state) {
                         "RUNNING", "QUEUED", "WAITING" -> {

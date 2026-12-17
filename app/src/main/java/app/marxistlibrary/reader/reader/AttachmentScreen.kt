@@ -13,7 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import app.marxistlibrary.reader.ui.LibrarySheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -178,7 +178,7 @@ private fun EpubSearchSheet(
             failed = true
         }
     }
-    ModalBottomSheet(onDismissRequest = dismiss) {
+    LibrarySheet(onDismissRequest = dismiss) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding().padding(horizontal = 20.dp)) {
             item {
                 SectionTitle("全书查找")

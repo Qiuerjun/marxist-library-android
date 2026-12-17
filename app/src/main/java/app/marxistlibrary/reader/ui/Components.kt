@@ -2,6 +2,8 @@ package app.marxistlibrary.reader.ui
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -175,7 +177,9 @@ fun GlyphIcon(
 
 @Composable
 fun IconAction(glyph: Glyph, description: String, enabled: Boolean = true, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+    val source = remember { MutableInteractionSource() }
+    IconButton(onClick = action, enabled = enabled, interactionSource = source,
+        modifier = Modifier.pressScale(source, .91f).semantics { contentDescription = description }) {
         GlyphIcon(glyph, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
     }
 }

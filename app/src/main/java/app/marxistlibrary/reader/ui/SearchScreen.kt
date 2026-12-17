@@ -4,7 +4,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.layout.FlowRow
@@ -123,12 +122,12 @@ fun SearchScreen(
     }
     val applied = listOfNotNull(author.ifBlank { null }, collectionTitle.ifBlank { null }, kind?.label)
     val next = if (body) paragraphs.size > ResultsPerPage else entries.size > (page + 1) * ResultsPerPage
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).swipeBack(back != null)) {
         Toolbar("搜索", back) { IconAction(Glyph.SETTINGS, "设置", action = settings) }
         LazyColumn(Modifier.weight(1f).reveal(body to page, if (body) 1 else -1), state = if (working) loadingScroll else scroll,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             item("query") {
-                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
+                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().horizontalControl(),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -203,10 +202,9 @@ fun SearchScreen(
             }
         }
     }
-    if (showFilters && filter.isEmpty()) ModalBottomSheet(
-        onDismissRequest = { showFilters = false },
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
+    if (showFilters && filter.isEmpty()) LibrarySheet(
+        onDismissRequest = { showFilters = false }, expanded = true
+    ) { close ->
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
             SectionTitle("筛选范围", "重置") {
                 author = ""
@@ -224,7 +222,7 @@ fun SearchScreen(
                     }
                 }
             }
-            androidx.compose.material3.Button({ showFilters = false }, Modifier.fillMaxWidth()) { Text("查看结果") }
+            androidx.compose.material3.Button(close, Modifier.fillMaxWidth()) { Text("查看结果") }
         }
     }
     if (filter.isNotEmpty()) SearchFilter(model, filter == "author", { filter = "" }) { path, title ->

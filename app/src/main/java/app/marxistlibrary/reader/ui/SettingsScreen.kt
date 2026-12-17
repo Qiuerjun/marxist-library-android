@@ -161,7 +161,8 @@ fun SettingsScreen(
     }
 
     val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        .swipeBack(backupWork == null && !cleaning && !clearingWeb)) {
         Toolbar(page.ifEmpty { "设置" }, back)
         LazyColumn(Modifier.weight(1f),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 30.dp, top = 12.dp)) {
@@ -482,7 +483,7 @@ private fun PreferenceRow(
             if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        actions()
+        Row(Modifier.horizontalControl(), verticalAlignment = Alignment.CenterVertically) { actions() }
     }
 }
 
@@ -627,7 +628,7 @@ fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
         Switch(preferences.showStatus, { value -> model.action { model.settings.showStatus(value) } })
     }
     Text("大屏行宽", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyLarge)
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.horizontalControl().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ReadingWidth.entries.forEach { width ->
             FilterChip(preferences.readingWidth == width, { model.action { model.settings.readingWidth(width) } }, { Text(width.label) })
         }
@@ -640,7 +641,7 @@ fun SliderSetting(title: String, current: Int, range: IntRange, unit: String, up
     Text("$title  ${draft.roundToInt()} $unit", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge)
     Slider(
         value = draft, onValueChange = { draft = it },
-        modifier = Modifier.fillMaxWidth(), valueRange = range.first.toFloat()..range.last.toFloat(),
+        modifier = Modifier.fillMaxWidth().horizontalControl(), valueRange = range.first.toFloat()..range.last.toFloat(),
         onValueChangeFinished = { update(draft.roundToInt()) }
     )
 }

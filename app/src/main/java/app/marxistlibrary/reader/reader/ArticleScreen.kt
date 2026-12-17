@@ -54,7 +54,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
+import app.marxistlibrary.reader.ui.LibrarySheet
+import app.marxistlibrary.reader.ui.pressScale
+import app.marxistlibrary.reader.ui.reveal
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -118,7 +122,9 @@ import kotlinx.coroutines.withContext
 @Composable
 private fun ReaderTool(modifier: Modifier, glyph: Glyph, label: String, enabled: Boolean = true, action: () -> Unit) {
     val color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
-    Column(modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
+    val source = remember { MutableInteractionSource() }
+    Column(modifier.pressScale(source, .93f).clickable(interactionSource = source, indication = LocalIndication.current,
+        enabled = enabled, role = Role.Button, onClick = action)
         .heightIn(min = 48.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center) {
         GlyphIcon(glyph, size = 20.dp, color = color)
@@ -563,9 +569,9 @@ fun TextReader(
             }
         }
     }
-    if (sheet.isNotEmpty()) ModalBottomSheet(onDismissRequest = { sheet = "" }) {
+    if (sheet.isNotEmpty()) LibrarySheet(onDismissRequest = { sheet = "" }) {
         when (sheet) {
-            "more", "information", "theme" -> Column(Modifier.verticalScroll(rememberScrollState())
+            "more", "information", "theme" -> Column(Modifier.reveal(sheet).verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
                 when (sheet) {
                     "theme" -> {
@@ -655,7 +661,7 @@ fun TextReader(
     footnote?.let { original ->
         val dismiss = { footnote = null }
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-        ModalBottomSheet(onDismissRequest = dismiss) {
+        LibrarySheet(onDismissRequest = dismiss) { close ->
             Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 20.dp)) {
                 SectionTitle(if (original.label.isBlank()) "原文注释" else "原文注释 ${original.label}")
                 val size = preferences.fontSize.coerceIn(16, 26)
@@ -669,7 +675,7 @@ fun TextReader(
                 if (original.shortened) Text("完整内容可在原注位置阅读", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = dismiss) { Text("返回正文") }
+                    Button(onClick = close) { Text("返回正文") }
                     TextButton(onClick = {
                         dismiss()
                         browser?.jumpToFootnote(original.index)

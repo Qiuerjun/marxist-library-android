@@ -16,6 +16,8 @@ import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.room.Room
 import androidx.webkit.WebViewCompat
 import androidx.work.WorkManager
@@ -83,6 +85,7 @@ class DeviceRegression : Instrumentation() {
             "Selected mirror preserves offline revision" to ::mirrorPreview,
             "EPUB search and chapter anchor" to ::epubSearch,
             "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
+            "Bottom bar drag and pager preserve search state" to ::tabNavigation,
             "Settings toolbar and system back return one level at a time" to ::settingsNavigation,
             "WebView notes, highlights, search anchors and speech batches" to ::readerScript,
             "Anchored HTML keeps its position after recreation" to { recreateReader(epub = false) },
@@ -351,16 +354,88 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
+    private fun tap(bounds: Rect) {
+        val command = "input tap ${bounds.centerX()} ${bounds.centerY()}"
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+    }
+
+    private suspend fun settledResult(label: String): Rect {
+        // A fling may still be travelling when accessibility first sees the row.
+        var previous = awaitControl(label, text = true)
+        var stable = 0
+        repeat(24) {
+            delay(120)
+            val current = awaitControl(label, text = true)
+            stable = if (current == previous && !current.isEmpty) stable + 1 else 0
+            if (stable >= 3) return current
+            previous = current
+        }
+        error("Result did not settle: $label at $previous")
+    }
+
+    private suspend fun tabNavigation() {
+        val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            awaitControl("浏览文库", text = true)
+            val window = activity.window.decorView
+            val width = window.width
+            val y = window.height / 2
+            val left = width / 6
+            val right = width - left
+            var bar = 0
+            runOnMainSync {
+                val bottom = ViewCompat.getRootWindowInsets(window)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                bar = window.height - bottom - (30 * window.resources.displayMetrics.density).toInt()
+            }
+            swipe(left, bar, right, bar)
+            awaitControl("设置与备份")
+            delay(600)
+            swipe(left, y, right, y)
+            awaitControl("常用作者", text = true)
+            delay(600)
+            tap(awaitControl("马克思", text = true))
+            val clear = awaitControl("清空搜索")
+            swipe(left, clear.centerY(), right, clear.centerY())
+            delay(550)
+            awaitControl("清空搜索")
+            // The results after the author vary with the directories already synchronised.
+            val author = "马克思 · 作者"
+            val before = settledResult(author)
+            val distance = (85 * window.resources.displayMetrics.density).toInt()
+            swipe(width / 2, y + distance, width / 2, y, duration = 760)
+            val result = settledResult(author)
+            check(before.top - result.top > distance / 2) { "Vertical scrolling did not move the result" }
+            swipe(right, y, left, y)
+            awaitControl("设置与备份")
+            delay(600)
+            swipe(right, bar, width / 2, bar)
+            val restored = settledResult(author)
+            check(kotlin.math.abs(result.top - restored.top) < 5) { "Search position changed: $result to $restored" }
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitControl("浏览文库", text = true)
+        } finally {
+            runOnMainSync { activity.finish() }
+            waitForIdleSync()
+        }
+    }
+
     private suspend fun settingsNavigation() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        fun tap(bounds: Rect) {
-            val command = "input tap ${bounds.centerX()} ${bounds.centerY()}"
-            ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.readBytes() }
-        }
         try {
             tap(awaitControl("设置"))
             awaitControl("显示与阅读", text = true)
             delay(500)
+            tap(awaitControl("应用外观", text = true))
+            awaitControl("显示模式", text = true)
+            delay(500)
+            val width = activity.window.decorView.width
+            val y = activity.window.decorView.height / 2
+            swipe(width / 5, y, width / 3, y)
+            delay(600)
+            awaitControl("显示模式", text = true)
+            swipe(width / 5, y, width * 4 / 5, y)
+            awaitControl("显示与阅读", text = true)
+            delay(600)
             tap(awaitControl("应用外观", text = true))
             awaitControl("显示模式", text = true)
             delay(500)
@@ -797,8 +872,8 @@ class DeviceRegression : Instrumentation() {
         return null
     }
 
-    private fun swipe(x1: Int, y1: Int, x2: Int, y2: Int) {
-        val command = uiAutomation.executeShellCommand("input swipe $x1 $y1 $x2 $y2 350")
+    private fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, duration: Int = 350) {
+        val command = uiAutomation.executeShellCommand("input swipe $x1 $y1 $x2 $y2 $duration")
         ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
     }
 

@@ -390,11 +390,11 @@ private fun DirectoryPage(
     val search: @Composable () -> Unit = {
         SectionTitle("目录")
         if (page.chapters.size >= 8) OutlinedTextField(
-            filter, { filter = it }, modifier = Modifier.fillMaxWidth(), label = { Text("筛选此目录") }, singleLine = true
+            filter, { filter = it }, modifier = Modifier.fillMaxWidth().horizontalControl(), label = { Text("筛选此目录") }, singleLine = true
         )
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().swipeBack(!selectionMode)) {
         Toolbar(title, back) {
             IconAction(Glyph.REFRESH, "内容来源与刷新", enabled = progress == null, action = refresh)
             IconAction(Glyph.LINK, "分享原文") { shareText(context, page.ref.original, "分享文献") }
@@ -436,7 +436,7 @@ private fun DirectoryPage(
 
 @Composable
 private fun DirectoryBreadcrumbs(trail: List<Chapter>, title: String, openAncestor: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().horizontalControl().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         trail.forEachIndexed { index, step ->
             TextButton(onClick = { openAncestor(index) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text(step.title, Modifier.widthIn(max = 180.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,

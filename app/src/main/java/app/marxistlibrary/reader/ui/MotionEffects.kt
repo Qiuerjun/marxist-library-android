@@ -5,7 +5,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -14,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import app.marxistlibrary.reader.settings.Motion
 
-internal val LocalBookTransition = staticCompositionLocalOf<SharedTransitionScope?> { null }
+internal val LocalBookTransition = compositionLocalOf<SharedTransitionScope?> { null }
 
 @Composable
 internal fun Modifier.sharedCover(path: String): Modifier {
@@ -28,11 +34,32 @@ internal fun Modifier.sharedCover(path: String): Modifier {
 }
 
 @Composable
-internal fun Modifier.pressScale(source: MutableInteractionSource): Modifier {
+internal fun Modifier.pressScale(source: MutableInteractionSource, down: Float = .985f): Modifier {
     if (!LocalMotion.current.moves) return this
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .985f else 1f, tween(if (pressed) 80 else 155))
+    val scale by animateFloatAsState(if (pressed) down else 1f, tween(if (pressed) 80 else 155))
     return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LibrarySheet(
+    onDismissRequest: () -> Unit, expanded: Boolean = false,
+    content: @Composable ColumnScope.(close: () -> Unit) -> Unit
+) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
+    val scope = rememberCoroutineScope()
+    val motion = LocalMotion.current
+    ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = state,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        content {
+            if (!motion.moves) onDismissRequest() else scope.launch {
+                state.hide()
+                if (!state.isVisible) onDismissRequest()
+            }
+        }
+    }
 }
 
 // Keep the active list and its saved position. Crossfading two lazy lists also duplicates live queries.

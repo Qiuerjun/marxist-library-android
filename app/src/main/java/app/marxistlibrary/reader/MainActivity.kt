@@ -13,10 +13,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import app.marxistlibrary.reader.ui.LocalBookTransition
-import app.marxistlibrary.reader.ui.TAB_POSITION
+import androidx.compose.foundation.pager.rememberPagerState
+import app.marxistlibrary.reader.ui.LibraryPages
+import app.marxistlibrary.reader.ui.homeTabs
 import app.marxistlibrary.reader.ui.pageTransition
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -46,23 +50,19 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.marxistlibrary.reader.catalog.LibraryDirectory
 import app.marxistlibrary.reader.sources.ArchiveRef
-import app.marxistlibrary.reader.ui.CatalogScreen
 import app.marxistlibrary.reader.ui.DocumentScreen
 import app.marxistlibrary.reader.ui.DownloadScreen
-import app.marxistlibrary.reader.ui.Glyph
 import app.marxistlibrary.reader.ui.LibraryNavigation
 import app.marxistlibrary.reader.ui.LibraryTheme
 import app.marxistlibrary.reader.ui.LocalAppDark
 import app.marxistlibrary.reader.ui.OriginalPageScreen
 import app.marxistlibrary.reader.ui.SearchScreen
 import app.marxistlibrary.reader.ui.SettingsScreen
-import app.marxistlibrary.reader.ui.ShelfScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable private data object CatalogRoute : NavKey
 @Serializable private data class SearchRoute(val collection: String = "", val title: String = "") : NavKey
-@Serializable private data object ShelfRoute : NavKey
 @Serializable private data class SettingsRoute(val page: String = "") : NavKey
 @Serializable private data class DownloadRoute(val id: Int) : NavKey
 @Serializable private data class OriginalPageRoute(val address: String) : NavKey
@@ -132,8 +132,7 @@ class MainActivity : ComponentActivity() {
         val stack = rememberNavBackStack(CatalogRoute)
         val notices = remember { SnackbarHostState() }
         val current = stack.lastOrNull()
-        val tabs = listOf(Triple(CatalogRoute, "文库", Glyph.BOOK), Triple(SearchRoute(), "搜索", Glyph.FIND),
-            Triple(ShelfRoute, "书架", Glyph.SHELF))
+        val pager = rememberPagerState { homeTabs.size }
         fun open(key: NavKey) {
             if (stack.lastOrNull() != key) stack.add(key)
         }
@@ -150,6 +149,7 @@ class MainActivity : ComponentActivity() {
             val index = if (key.path == LibraryDirectory.ref.path) 0 else stack.indexOfLast {
                 it is DocumentRoute && it.path == key.path && it.anchor.isEmpty() && !it.textOnly
             }
+            if (index == 0) pager.requestScrollToPage(0)
             if (index < 0) open(key)
             else while (stack.lastIndex > index) back()
         }
@@ -189,19 +189,7 @@ class MainActivity : ComponentActivity() {
             }
             Scaffold(
                 contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                snackbarHost = { SnackbarHost(notices) },
-                bottomBar = {
-                    val index = tabs.indexOfFirst { it.first == current }
-                    if (index >= 0) {
-                        LibraryNavigation(tabs.map { it.second to it.third }, index) { target ->
-                            val route = tabs[target].first
-                            if (current != route) {
-                                while (stack.size > 1) back()
-                                if (route != CatalogRoute) open(route)
-                            }
-                        }
-                    }
-                }
+                snackbarHost = { if (current != CatalogRoute) SnackbarHost(notices) }
             ) { padding ->
                 SharedTransitionLayout {
                     CompositionLocalProvider(LocalBookTransition provides this) {
@@ -210,31 +198,25 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                             entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
                             onBack = ::back,
-                            transitionSpec = {
-                                pageTransition(motion, back = false,
-                                    from = initialState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int,
-                                    to = targetState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int)
-                            },
-                            popTransitionSpec = {
-                                pageTransition(motion, back = true,
-                                    from = initialState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int,
-                                    to = targetState.entries.lastOrNull()?.metadata?.get(TAB_POSITION) as? Int)
-                            },
+                            transitionSpec = { pageTransition(motion, back = false) },
+                            popTransitionSpec = { pageTransition(motion, back = true) },
                             predictivePopTransitionSpec = {
                                 pageTransition(motion, back = true, tracking = true)
                             },
                             entryProvider = entryProvider {
-                                entry<CatalogRoute>(metadata = mapOf(TAB_POSITION to 0)) {
-                                    CatalogScreen(model, ::open, { open(SearchRoute()) }, { open(SettingsRoute()) })
+                                entry<CatalogRoute> {
+                                    // Keep the home layout at the same height throughout a predictive return.
+                                    Column(Modifier.fillMaxSize()) {
+                                        Box(Modifier.weight(1f)) {
+                                            LibraryPages(pager, current == CatalogRoute, model, ::open,
+                                                { open(DownloadRoute(it)) }, { open(SettingsRoute()) })
+                                            if (current == CatalogRoute) SnackbarHost(notices, Modifier.align(Alignment.BottomCenter))
+                                        }
+                                        LibraryNavigation(pager)
+                                    }
                                 }
-                                entry<SearchRoute>(metadata = { route ->
-                                    if (route.collection.isEmpty()) mapOf(TAB_POSITION to 1) else emptyMap()
-                                }) { route ->
-                                    SearchScreen(model, ::open, { open(SettingsRoute()) }, route.collection, route.title,
-                                        back = if (route.collection.isEmpty()) null else ::back)
-                                }
-                                entry<ShelfRoute>(metadata = mapOf(TAB_POSITION to 2)) {
-                                    ShelfScreen(model, ::open, { open(DownloadRoute(it)) }, { open(SettingsRoute()) })
+                                entry<SearchRoute> { route ->
+                                    SearchScreen(model, ::open, { open(SettingsRoute()) }, route.collection, route.title, ::back)
                                 }
                                 entry<SettingsRoute> { route ->
                                     SettingsScreen(model, route.page, { open(SettingsRoute(it)) }, ::back, ::open)
