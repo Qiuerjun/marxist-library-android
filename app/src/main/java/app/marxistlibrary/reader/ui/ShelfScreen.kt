@@ -12,6 +12,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +92,20 @@ internal fun shelfProgress(position: ReadingPosition, chapter: Boolean): String?
 }
 
 @Composable
+internal fun BookProgress(position: ReadingPosition, chapter: Boolean) {
+    val percent = position.progress ?: return
+    val label = shelfProgress(position, chapter) ?: return
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (percent < 100) LinearProgressIndicator(progress = { percent / 100f },
+            modifier = Modifier.weight(1f).height(3.dp).clearAndSetSemantics { },
+            trackColor = MaterialTheme.colorScheme.outlineVariant, drawStopIndicator = {}, gapSize = 0.dp)
+        Text(label, style = MaterialTheme.typography.labelMedium,
+            color = if (percent == 100) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun ShelfOrdering(order: ShelfOrder, favorites: Boolean, change: (ShelfOrder) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -127,7 +143,10 @@ private fun ShelfFilter(current: String?, change: (String?) -> Unit) {
 }
 
 @Composable
-fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) -> Unit, settings: (String) -> Unit, active: Boolean) {
+internal fun ShelfScreen(
+    model: LibraryModel, history: RecentBooks, open: (DocumentRoute) -> Unit, task: (Int) -> Unit,
+    settings: (String) -> Unit, active: Boolean, browse: () -> Unit
+) {
     val tabs = listOf("收藏", "书签与笔记", "最近阅读", "下载")
     var selected by rememberSaveable { mutableStateOf(tabs.first()) }
     var direction by remember { mutableIntStateOf(0) }
@@ -135,7 +154,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     var favoriteOrder by rememberSaveable { mutableStateOf(ShelfOrder.NEWEST) }
     var recentOrder by rememberSaveable { mutableStateOf(ShelfOrder.NEWEST) }
     val favorites = if (selected == "收藏") model.favorites.collectAsStateWithLifecycle().value else null
-    val recent = if (books) model.recent.collectAsStateWithLifecycle().value else null
+    val recent = if (books) history.positions else null
     val marks = if (selected == "书签与笔记") model.library.bookmarks.collectAsStateWithLifecycle(initialValue = null).value else null
     val downloads = if (selected == "下载") model.downloads.tasks.collectAsStateWithLifecycle(initialValue = null).value else null
     val transfers = if (selected == "下载") model.downloads.transfers.collectAsStateWithLifecycle().value else emptyMap()
@@ -186,7 +205,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (picked.isNotEmpty()) Toolbar("已选 ${picked.size} 项", { picked = emptySet() }) {
             TextButton(onClick = { pendingRemoval = picked }) { Text(operation) }
-        } else Toolbar(if (compact && paths.isNotEmpty()) "书架 · $count" else "书架", actions = {
+        } else Toolbar(if (compact && paths.isNotEmpty()) "书架（$count）" else "书架", actions = {
             if (compact && paths.isNotEmpty()) ShelfFilter(typeFilter) { typeFilter = it }
             if (books && paths.isNotEmpty()) {
                 val isFavorite = selected == "收藏"
@@ -256,7 +275,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                         Box(if (motion.moves) Modifier.animateItem() else Modifier) {
                             ShelfBook(model, grid, showImage, item.path, item.title, item.author.ifBlank { type(item.path) },
                                 positions[item.path], item.path in downloaded, picked.isNotEmpty(), item.key in picked,
-                                { toggle(item.key) }, { open(DocumentRoute(item.path, item.anchor, title = item.title)) }, operation) {
+                                { toggle(item.key) }, { open(DocumentRoute(item.path, item.anchor, title = item.title)) }, operation, author = item.author) {
                                 pendingRemoval = setOf(item.key)
                             }
                         }
@@ -267,13 +286,15 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                             Text(group, style = MaterialTheme.typography.titleMedium)
                         }
                         items(records, key = { "recent-" + it.edition }) { item ->
-                            val info = rememberResumeInfo(model, item)
-                            val detail = if (info.chapter) item.title else item.quote.takeIf { it.startsWith("第 ") && it.endsWith(" 页") }
+                            val info = history.info(model, item)
+                            val location = if (info.chapter) item.title else item.quote.takeIf { it.startsWith("第 ") && it.endsWith(" 页") }
                                 ?: friendlyDate(Instant.ofEpochMilli(item.updatedAt).toString()).let { if (grid) it.takeLast(5) else it }
+                            val detail = listOf(info.author, location).filter(String::isNotBlank)
+                                .distinct().joinToString(if (grid && !info.chapter) "  " else "\n")
                             Box(if (motion.moves) Modifier.animateItem() else Modifier) {
                                 ShelfBook(model, grid, showImage, info.coverPath, info.title, detail, item,
                                     item.path in downloaded, picked.isNotEmpty(), item.edition in picked,
-                                    { toggle(item.edition) }, { open(DocumentRoute.from(item)) }, operation, info.chapter) {
+                                    { toggle(item.edition) }, { open(DocumentRoute.from(item)) }, operation, info.chapter, info.author) {
                                     pendingRemoval = setOf(item.edition)
                                 }
                             }
@@ -289,7 +310,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                 "收藏" -> {
                     val known = favorites
                     if (known == null) item { LoadingPanel("正在读取收藏") }
-                    else if (known.isEmpty()) item { MessagePanel("书架还没有收藏", "在目录或阅读器中点按收藏，将作品保存到这里") }
+                    else if (known.isEmpty()) item { MessagePanel("书架还没有收藏", "打开文献后点按收藏，即可在这里找到它", "去文库找书", browse) }
                 }
                 "书签与笔记" -> {
                     val known = marks
@@ -305,7 +326,7 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                             else -> "书签"
                         }
                         ShelfRow(item.title, item.note.ifBlank { item.selection }.ifBlank { item.quote }, Glyph.MARK,
-                            "${type(item.path)} · $markType",
+                            "$markType（${type(item.path)}）",
                             open = { open(DocumentRoute.from(item)) },
                             menu = listOf(
                                 "编辑笔记" to { editingId = item.id },
@@ -316,16 +337,16 @@ fun ShelfScreen(model: LibraryModel, open: (DocumentRoute) -> Unit, task: (Int) 
                 "最近阅读" -> {
                     val known = recent
                     if (known == null) item { LoadingPanel("正在读取最近阅读") }
-                    else if (known.isEmpty()) item { MessagePanel("还没有阅读记录", "从文库打开一篇作品，阅读位置会自动保存") }
+                    else if (known.isEmpty()) item { MessagePanel("还没有阅读记录", "打开文献后会自动保存阅读位置", "去文库找书", browse) }
                 }
                 else -> {
                     val known = downloads
                     if (known == null) item { LoadingPanel("正在读取离线下载") }
-                    else if (known.isEmpty()) item { MessagePanel("还没有下载", "下载文献后，可在离线时从这里打开") }
+                    else if (known.isEmpty()) item { MessagePanel("还没有下载", "下载文献后可以离线阅读", "去文库找书", browse) }
                     items(known.orEmpty().filter { matches(it.root) }, key = { it.id }) { item ->
                         val current = transfers[item.id]?.takeIf { item.state == "RUNNING" && it.generation == item.generation }
-                        val percent = current?.archive?.fraction?.let { " · ${(it * 100).toInt()}%" }.orEmpty()
-                        val detail = current?.let { "${downloadLabel(item)} · ${it.archive.stage.label}$percent" } ?: downloadLabel(item)
+                        val percent = current?.archive?.fraction?.let { " ${(it * 100).toInt()}%" }.orEmpty()
+                        val detail = current?.let { "${downloadLabel(item)}，${it.archive.stage.label}$percent" } ?: downloadLabel(item)
                         val icon = when (item.state) {
                             "COMPLETED" -> Glyph.CHECK
                             "PARTIAL", "FAILED" -> Glyph.WARNING
@@ -373,27 +394,21 @@ internal fun readingGroup(time: Long, today: LocalDate, zone: ZoneId): String =
 private fun ShelfBook(
     model: LibraryModel, grid: Boolean, showImage: Boolean, path: String, title: String, detail: String,
     position: ReadingPosition?, downloaded: Boolean, selecting: Boolean, checked: Boolean, toggle: () -> Unit,
-    open: () -> Unit, action: String, chapter: Boolean = false, remove: () -> Unit
+    open: () -> Unit, action: String, chapter: Boolean = false, author: String = "", remove: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val image = if (showImage) sourceCover(model.archive, path, cachedOnly = true) else null
     val cover: @Composable () -> Unit = {
-        BookCover(title, Modifier.size(if (grid) 100.dp else 53.dp, if (grid) 138.dp else 74.dp)
-            .sharedCover(path), cover = image)
+        BookCover(title, if (grid) 100.dp else 60.dp, if (grid) 138.dp else 83.dp,
+            Modifier.sharedCover(path), author = author, cover = image)
     }
     val info: @Composable RowScope.() -> Unit = {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (downloaded) Text("已下载", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-            if (position?.progress != null) {
-                Text(shelfProgress(position, chapter).orEmpty(), style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary)
-                if (position.progress < 100) LinearProgressIndicator(progress = { position.progress / 100f },
-                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
-                    trackColor = MaterialTheme.colorScheme.outlineVariant, drawStopIndicator = {})
-            }
+            if (position != null) BookProgress(position, chapter)
         }
         if (selecting) Checkbox(checked, null, Modifier.padding(horizontal = 12.dp)) else Box {
             IconAction(Glyph.MORE, "《$title》更多操作") { expanded = true }
@@ -405,7 +420,7 @@ private fun ShelfBook(
     }
     Surface(Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
+        color = if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
         val tile = Modifier.fillMaxWidth().semantics { if (selecting) selected = checked }
             .combinedClickable(role = Role.Button, onClickLabel = if (selecting) "切换选择" else "打开文献",
                 onLongClickLabel = "多选", onLongClick = toggle, onClick = if (selecting) toggle else open)
@@ -413,7 +428,7 @@ private fun ShelfBook(
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.padding(end = 10.dp)) { cover() }
             Row(Modifier.padding(top = 12.dp), content = info)
-        } else Row(tile.padding(start = 12.dp, top = 12.dp, bottom = 12.dp),
+        } else Row(tile.padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             cover()
             info()
@@ -471,7 +486,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
                 Text(entry.title, style = MaterialTheme.typography.headlineMedium)
-                Text("${type(entry.root)} · ${downloadLabel(entry)}", Modifier.padding(top = 8.dp, bottom = 12.dp),
+                Text("${type(entry.root)}　${downloadLabel(entry)}", Modifier.padding(top = 8.dp, bottom = 12.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (entry.total > 0) Crossfade(entry.state == "COMPLETED", animationSpec = tween(LocalMotion.current.duration(220))) { done ->
                     if (done) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -542,5 +557,5 @@ private fun downloadLabel(task: DownloadTask): String {
         else -> "下载失败"
     }
     val count = if (task.total > 0) "已保存 ${task.count} / ${task.total} 页" else ""
-    return listOf(state, count, task.error).filter(String::isNotBlank).joinToString(" · ")
+    return listOf(state, count, task.error).filter(String::isNotBlank).joinToString("，")
 }

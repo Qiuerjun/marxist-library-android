@@ -2,6 +2,8 @@ package app.marxistlibrary.reader.ui
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -29,10 +31,15 @@ internal enum class AboutDocument(@StringRes val title: Int) {
 }
 
 @Composable
-internal fun AboutSection(openDocument: (AboutDocument) -> Unit, checkUpdates: () -> Unit) {
+internal fun AboutSection(version: String, openDocument: (AboutDocument) -> Unit, checkUpdates: () -> Unit) {
     val context = LocalContext.current
-    SectionTitle(stringResource(R.string.about_title))
-    Text(stringResource(R.string.about_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
+        Text("Android  $version", Modifier.padding(vertical = 5.dp),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text(stringResource(R.string.about_description), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     EntryRow(
         stringResource(R.string.app_update_title),
         stringResource(R.string.app_update_summary),

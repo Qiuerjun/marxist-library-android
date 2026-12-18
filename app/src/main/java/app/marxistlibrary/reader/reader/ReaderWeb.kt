@@ -40,7 +40,8 @@ data class TextAnchor(val id: String = "", val quote: String = "", val offset: I
 data class ReaderSelection(val anchor: TextAnchor, val text: String)
 data class ReaderFootnote(val index: Int, val label: String, val text: String, val shortened: Boolean)
 data class ReaderLocation(val anchor: TextAnchor, val progress: Int, val atFootnote: Boolean, val section: String)
-data class SpokenText(val text: String, val anchor: String)
+data class SpokenText(val text: String, val block: Int, val offset: Int)
+data class SpeechCue(val block: Int, val start: Int, val end: Int)
 data class SpeechCursor(val block: Int, val offset: Int)
 data class SpeechBatch(val chunks: List<SpokenText>, val next: SpeechCursor?)
 data class ReaderAsset(val mime: String, val input: InputStream)
@@ -62,6 +63,8 @@ class ReaderWeb(
     private val onToggleTools: (hideOnly: Boolean) -> Unit = {}
 ) : WebView(context) {
     private var positionQueued = false
+    private var previousTop: Int? = null
+    private var previousWidth = 0
     private var exiting = false
     private val readScroll = Runnable { reportPosition() }
     private val highlightId = View.generateViewId()
@@ -194,6 +197,12 @@ class ReaderWeb(
         script("marks($data)")
     }
 
+    fun showSpeech(cue: SpeechCue?) {
+        if (closed || rendererGone || exiting) return
+        if (cue == null) script("speaking(null)")
+        else script("speaking(${cue.block},${cue.start},${cue.end})")
+    }
+
     fun spoken(cursor: SpeechCursor?, deliver: (SpeechBatch?) -> Unit) {
         val start = cursor?.let { JSONObject().put("block", it.block).put("offset", it.offset) }
         script("speech($start)") { raw ->
@@ -202,7 +211,7 @@ class ReaderWeb(
                 val values = response.getJSONArray("chunks")
                 val chunks = (0 until values.length()).map { index ->
                     val value = values.getJSONObject(index)
-                    SpokenText(value.optString("text"), value.optString("anchor"))
+                    SpokenText(value.getString("text"), value.getInt("block"), value.getInt("offset"))
                 }
                 val next = response.optJSONObject("next")?.let {
                     SpeechCursor(it.getInt("block"), it.getInt("offset"))
@@ -217,6 +226,7 @@ class ReaderWeb(
         settings.textZoom = (fontScale * 100).toInt().coerceIn(50, 250)
         val variables = JSONObject()
             .put("paper", colors.paper).put("ink", colors.ink).put("accent", colors.accent).put("rule", colors.rule)
+            .put("voice", if (colors.dark) "rgba(103,204,187,.28)" else "rgba(43,145,129,.23)")
             .put("highlight", if (colors.dark) "#654736" else "#FAD9A1")
             .put("size", "${preferences.fontSize}px").put("spacing", preferences.lineHeight / 100.0)
             .put("margin", "${preferences.margin}px")
@@ -251,6 +261,19 @@ class ReaderWeb(
     fun returnFromFootnote() = script("returnFromFootnote()") { reportPosition() }
 
     fun retryImages() = script("reloadImages()")
+
+    // Status bar and toolbar insets can change on separate frames. Compensate only in the
+    // direction of the tools' movement, in WebView pixels. Column paging handles its own resize.
+    internal fun alignReadingLine(top: Int, width: Int, immersive: Boolean, enabled: Boolean) {
+        val last = previousTop
+        val sameWidth = previousWidth == width
+        previousTop = if (enabled) top else null
+        previousWidth = width
+        if (last == null || !enabled || !sameWidth || last == top || immersive != (top < last)) return
+        if (ready && !closed && !rendererGone && !exiting && scrollY > 0) {
+            scrollTo(scrollX, (scrollY + top - last).coerceAtLeast(0))
+        }
+    }
 
     fun pauseForExit() {
         exiting = true

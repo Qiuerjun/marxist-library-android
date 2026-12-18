@@ -200,7 +200,7 @@ private fun EpubSearchSheet(
                             if (ready.skipped > 0) "${ready.skipped} 节无法读取" else null,
                             if (ready.limited) "已达到单次搜索上限" else null
                         )
-                        Text(details.joinToString(" · "), Modifier.padding(vertical = 8.dp),
+                        Text(details.joinToString("，"), Modifier.padding(vertical = 8.dp),
                             style = MaterialTheme.typography.bodySmall)
                     }
                     items(ready.matches) { match ->

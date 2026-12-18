@@ -29,6 +29,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -164,22 +171,22 @@ fun SettingsScreen(
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .swipeBack(backupWork == null && !cleaning && !clearingWeb)) {
         Toolbar(page.ifEmpty { "设置" }, back)
-        LazyColumn(Modifier.weight(1f),
+        LazyColumn(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 680.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 30.dp, top = 12.dp)) {
             if (page.isEmpty()) item("menu") {
-                SectionTitle("显示与阅读")
+                SettingsHeading("显示与阅读")
                 SettingsGroup {
                     EntryRow("应用外观", listOf(prefs.display.label,
                         if (prefs.dynamic && Build.VERSION.SDK_INT >= 31) "壁纸取色" else prefs.accent.label,
-                        "动效${prefs.motion.label}").joinToString(" · "), Glyph.THEME) { section("应用外观") }
-                    EntryRow("阅读排版", "${prefs.appearance.label} · ${prefs.font.label} · ${prefs.fontSize} sp", Glyph.TYPE) {
+                        "动效${prefs.motion.label}").joinToString("，"), Glyph.THEME) { section("应用外观") }
+                    EntryRow("阅读排版", "${prefs.appearance.label}，${prefs.font.label} ${prefs.fontSize} sp", Glyph.TYPE) {
                         section("阅读排版")
                     }
                     PreferenceRow("本机搜索历史", "保留 10 条，关闭清空", icon = Glyph.CLOCK) {
                         Switch(history.first, { value -> model.action { model.settings.keepSearches(value) } })
                     }
                 }
-                SectionTitle("文库与数据")
+                SettingsHeading("文库与数据")
                 SettingsGroup {
                     EntryRow("内容来源", if (prefs.fixedSource.isEmpty()) "自动选源" else "固定镜像", Glyph.LINK) { section("内容来源") }
                     EntryRow("网络与存储", "下载、自动更新与缓存", Glyph.DOWNLOAD) { section("网络与存储") }
@@ -187,21 +194,21 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(16.dp))
                 SettingsGroup {
-                    EntryRow("关于", "检查应用更新、许可与声明", Glyph.BOOK) { section("关于") }
+                    EntryRow(stringResource(R.string.about_title), "检查应用更新、许可与声明", Glyph.BOOK) { section("关于") }
                 }
             }
             if (page == "应用外观") item("theme") {
                 AppAppearance(model, prefs)
             }
             if (page == "阅读排版") item("reader") {
-                SectionTitle("阅读纸张")
+                SettingsHeading("阅读纸张")
                 AppearanceOptions(model, prefs)
-                SectionTitle("正文与翻页")
+                SettingsHeading("正文与翻页")
                 SettingsGroup { TypographyOptions(model, prefs) }
             }
             if (page == "内容来源") {
                 item("mirror") {
-                    SectionTitle("内容来源", if (scanning) "检测中" else "检测全部") {
+                    SectionTitle("镜像选择", if (scanning) "检测中" else "检测全部") {
                         if (!scanning) {
                             scanning = true
                             model.action {
@@ -236,7 +243,6 @@ fun SettingsScreen(
             }
             if (page == "网络与存储") item("network") {
                 SettingsGroup {
-                    SectionTitle("网络与存储")
                     PreferenceRow("仅 Wi-Fi 下载", "限制后台下载使用的网络") {
                         Switch(prefs.wifiOnly, { value -> model.action { model.downloads.setWifiOnly(value) } })
                     }
@@ -274,7 +280,6 @@ fun SettingsScreen(
             }
             if (page == "备份与导出") item("backup") {
                 SettingsGroup {
-                    SectionTitle("备份与导出")
                     backupWork?.let { LoadingPanel(it) }
                     EntryRow("导出书架备份", "收藏、书签、笔记和阅读进度", Glyph.DOWNLOAD) {
                         workOnBackup("正在准备书架备份") {
@@ -301,6 +306,7 @@ fun SettingsScreen(
             if (page == "关于") item("about") {
                 SettingsGroup {
                     AboutSection(
+                        version = model.appUpdates.currentVersion,
                         openDocument = { aboutDocument = it },
                         checkUpdates = { showAppUpdate = true }
                     )
@@ -400,8 +406,8 @@ private fun MirrorOption(
     source: Source, result: ProbeResult?, status: ProbeStatus, stale: Boolean, selected: Boolean,
     choose: () -> Unit, probe: () -> Unit, remove: () -> Unit, allowLocalNetwork: (Boolean) -> Unit
 ) {
-    val latency = result?.homeMillis?.let { " · $it ms" }.orEmpty()
-    val homeLatency = result?.homeMillis?.let { " · 首页 $it ms" }.orEmpty()
+    val latency = result?.homeMillis?.let { "，$it ms" }.orEmpty()
+    val homeLatency = result?.homeMillis?.let { "，首页 $it ms" }.orEmpty()
     val label = when (status) {
         ProbeStatus.UNTESTED -> "待检测"
         ProbeStatus.CHECKING -> "检测中"
@@ -413,7 +419,7 @@ private fun MirrorOption(
         ProbeStatus.SAMPLE_TIMEOUT -> "样本检测超时$homeLatency"
         ProbeStatus.WRONG_CONTENT -> if (result?.problem != null) "首页内容异常" else "样本文献内容异常$homeLatency"
         ProbeStatus.INCOMPLETE -> when {
-            result?.sampleProblem != null -> "样本未确认 · ${result.sampleProblem.label}$homeLatency"
+            result?.sampleProblem != null -> "样本未确认，${result.sampleProblem.label}$homeLatency"
             result?.problem == ConnectionIssue.MISSING -> "缺少中文首页"
             else -> result?.problem?.label ?: "检测未完成"
         }
@@ -421,7 +427,7 @@ private fun MirrorOption(
     }
     val checked = if (status == ProbeStatus.CHECKING || result == null) "" else
         "检测于 " + friendlyDate(Instant.ofEpochMilli(result.checkedAt).toString())
-    val detail = if (status == ProbeStatus.SLOW && stale) "$checked · 内容可能较旧" else checked
+    val detail = if (status == ProbeStatus.SLOW && stale) "$checked，内容可能较旧" else checked
     PreferenceRow(source.title, detail, detail = { MirrorStatus(status, label, stale) }) {
         IconAction(Glyph.REFRESH, "检测 ${source.title}", status != ProbeStatus.CHECKING && status != ProbeStatus.OFFLINE, probe)
         if (source.custom) IconAction(Glyph.CLOSE, "移除 ${source.title}", status != ProbeStatus.CHECKING, remove)
@@ -474,7 +480,7 @@ private fun PreferenceRow(
     Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(horizontal = if (icon != null) 12.dp else 4.dp,
         vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
-            GlyphIcon(icon, color = MaterialTheme.colorScheme.primary)
+            GlyphIcon(icon, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -488,16 +494,22 @@ private fun PreferenceRow(
 }
 
 @Composable
+private fun SettingsHeading(label: String) {
+    Text(label, Modifier.padding(start = 4.dp, top = 12.dp, bottom = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), content = content)
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp), content = content)
     }
 }
 
 @Composable
 private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
     val dynamic = Build.VERSION.SDK_INT >= 31 && prefs.dynamic
-    SectionTitle("显示模式")
+    SettingsHeading("显示模式")
     SettingsGroup {
         LibraryTabs(DisplayMode.entries.map { it.label }, prefs.display.label) { label ->
             model.action { model.settings.display(DisplayMode.entries.first { it.label == label }) }
@@ -506,7 +518,7 @@ private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
             Switch(prefs.contrast, { model.action { model.settings.contrast(it) } })
         }
     }
-    SectionTitle("主题颜色")
+    SettingsHeading("主题颜色")
     SettingsGroup {
         if (Build.VERSION.SDK_INT >= 31) {
             PreferenceRow("壁纸取色", "使用系统动态配色，保留阅读纸张") {
@@ -535,7 +547,7 @@ private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
             }
         }
     }
-    SectionTitle("动态效果")
+    SettingsHeading("动态效果")
     SettingsGroup {
         LibraryTabs(Motion.entries.map { it.label }, prefs.motion.label) { label ->
             model.action { model.settings.motion(Motion.entries.first { it.label == label }) }
@@ -544,7 +556,7 @@ private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
             Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    SectionTitle("封面样式")
+    SettingsHeading("封面样式")
     SettingsGroup {
         LibraryTabs(CoverStyle.entries.map { it.label }, prefs.coverStyle.label) { label ->
             model.action { model.settings.coverStyle(CoverStyle.entries.first { it.label == label }) }
@@ -638,10 +650,37 @@ fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
 @Composable
 fun SliderSetting(title: String, current: Int, range: IntRange, unit: String, update: (Int) -> Unit) {
     var draft by remember(current) { mutableFloatStateOf(current.toFloat()) }
-    Text("$title  ${draft.roundToInt()} $unit", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyLarge)
-    Slider(
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text("${draft.roundToInt()} $unit", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    }
+    ReadingSlider(
         value = draft, onValueChange = { draft = it },
-        modifier = Modifier.fillMaxWidth().horizontalControl(), valueRange = range.first.toFloat()..range.last.toFloat(),
+        modifier = Modifier.fillMaxWidth().horizontalControl().semantics { contentDescription = title }, valueRange = range.first.toFloat()..range.last.toFloat(),
         onValueChangeFinished = { update(draft.roundToInt()) }
     )
+}
+
+/** Keep Material's keyboard, touch and accessibility handling for all reading controls. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReadingSlider(
+    value: Float, onValueChange: (Float) -> Unit, modifier: Modifier,
+    valueRange: ClosedFloatingPointRange<Float>, onValueChangeFinished: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    val rail = MaterialTheme.colorScheme.outlineVariant
+    Slider(value, onValueChange, modifier, valueRange = valueRange, onValueChangeFinished = onValueChangeFinished,
+        thumb = { Box(Modifier.size(18.dp).background(accent, CircleShape)) },
+        track = { state ->
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                val fraction = ((state.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+                val left = if (layoutDirection == LayoutDirection.Rtl) size.width else 0f
+                val right = size.width - left
+                val start = Offset(left, center.y)
+                drawLine(rail, start, Offset(right, center.y), size.height, StrokeCap.Round)
+                drawLine(accent, start, Offset(left + (right - left) * fraction, center.y), size.height, StrokeCap.Round)
+            }
+        })
 }

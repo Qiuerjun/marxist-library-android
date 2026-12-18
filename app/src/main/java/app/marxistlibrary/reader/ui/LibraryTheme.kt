@@ -52,10 +52,10 @@ private fun libraryColors(settings: ReadingSettings, dark: Boolean, dynamic: Col
     val ink = if (settings.contrast) text else dynamic?.onSurface ?: tone(0xFF201E1D, 0xFFF5F1EE)
     val secondaryInk = if (settings.contrast) lerp(ink, inverse, .16f)
         else dynamic?.onSurfaceVariant ?: tone(0xFF625E5A, 0xFFC8C3BF)
-    val background = if (black) Color.Black else dynamic?.let { if (dark) it.surfaceContainerLowest else it.surfaceContainer } ?: tone(0xFFF3F2EF, 0xFF131312)
+    val background = if (black) Color.Black else dynamic?.let { if (dark) it.surfaceContainerLowest else it.surfaceContainer } ?: tone(0xFFFAF8F3, 0xFF191815)
     val panel = if (black) Color(0xFF141414) else dynamic?.let { if (dark) it.surfaceContainerHigh else it.surfaceContainerLowest }
-        ?: tone(0xFFFFFFFF, 0xFF232322)
-    val raised = lerp(panel, ink, if (dark) .11f else .08f)
+        ?: tone(0xFFFFFEFB, 0xFF252421)
+    val raised = lerp(panel, ink, if (dark) .09f else .065f)
     val accent = if (settings.contrast) lerp(primary, text, .18f) else primary
     val selection = dynamic?.primaryContainer ?: lerp(panel, primary, if (dark) .24f else .14f)
     val selectedText = dynamic?.onPrimaryContainer ?: lerp(accent, ink, .24f)
@@ -78,8 +78,8 @@ private fun libraryColors(settings: ReadingSettings, dark: Boolean, dynamic: Col
 
 private val libraryType = Typography(
     headlineLarge = TextStyle(fontFamily = FontFamily.Serif, fontSize = 30.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold),
-    headlineMedium = TextStyle(fontFamily = FontFamily.Serif, fontSize = 24.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold),
-    titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold),
+    headlineMedium = TextStyle(fontFamily = FontFamily.Serif, fontSize = 23.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
     bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp),

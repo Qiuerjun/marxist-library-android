@@ -4,12 +4,17 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -80,22 +86,23 @@ enum class Glyph {
 @Composable
 fun GlyphIcon(
     glyph: Glyph, label: String? = null, size: Dp = 22.dp,
-    color: Color = MaterialTheme.colorScheme.onSurface
+    color: Color = MaterialTheme.colorScheme.onSurface, tint: ColorProducer? = null
 ) {
     val semantics = if (label == null) Modifier else Modifier.semantics { contentDescription = label }
     Canvas(Modifier.size(size).then(semantics)) {
+        val ink = tint?.invoke() ?: color
         val unit = this.size.width / 24
         val stroke = 1.65f * unit
         fun line(x: Int, y: Int, a: Int, b: Int) =
-            drawLine(color, Offset(unit * x, unit * y), Offset(unit * a, unit * b), stroke, StrokeCap.Round)
+            drawLine(ink, Offset(unit * x, unit * y), Offset(unit * a, unit * b), stroke, StrokeCap.Round)
         fun outline(vararg points: Pair<Int, Int>) {
             val path = Path().apply {
                 moveTo(points.first().first * unit, points.first().second * unit)
                 points.drop(1).forEach { lineTo(it.first * unit, it.second * unit) }
             }
-            drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(path, ink, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        fun dot(x: Int, y: Int) = drawCircle(color, 1.15f * unit, Offset(unit * x, unit * y))
+        fun dot(x: Int, y: Int) = drawCircle(ink, 1.15f * unit, Offset(unit * x, unit * y))
         when (glyph) {
             Glyph.SORT -> {
                 line(6, 4, 6, 20)
@@ -105,8 +112,8 @@ fun GlyphIcon(
                 line(13, 15, 16, 15)
             }
             Glyph.THEME -> {
-                drawCircle(color, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
-                drawArc(color, -90f, 180f, true, Offset(3.5f * unit, 3.5f * unit), Size(17 * unit, 17 * unit))
+                drawCircle(ink, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
+                drawArc(ink, -90f, 180f, true, Offset(3.5f * unit, 3.5f * unit), Size(17 * unit, 17 * unit))
             }
             Glyph.SAVED -> drawPath(Path().apply {
                 moveTo(6 * unit, 3 * unit)
@@ -115,7 +122,7 @@ fun GlyphIcon(
                 lineTo(12 * unit, 16 * unit)
                 lineTo(6 * unit, 21 * unit)
                 close()
-            }, color)
+            }, ink)
             Glyph.GRID -> {
                 for (x in listOf(3, 14)) for (y in listOf(3, 14)) {
                     outline(x to y, x + 7 to y, x + 7 to y + 7, x to y + 7, x to y)
@@ -130,7 +137,7 @@ fun GlyphIcon(
                 outline(16 to 18, 14 to 4, 18 to 3, 22 to 17); line(2, 20, 22, 20)
             }
             Glyph.FIND -> {
-                drawCircle(color, 6.5f * unit, Offset(10 * unit, 10 * unit), style = Stroke(stroke))
+                drawCircle(ink, 6.5f * unit, Offset(10 * unit, 10 * unit), style = Stroke(stroke))
                 line(15, 15, 21, 21)
             }
             Glyph.SETTINGS -> {
@@ -149,13 +156,17 @@ fun GlyphIcon(
                 dot(4, 6); dot(4, 12); dot(4, 18)
                 line(8, 6, 21, 6); line(8, 12, 21, 12); line(8, 18, 21, 18)
             }
-            Glyph.TYPE -> { outline(3 to 19, 10 to 5, 17 to 19); line(6, 14, 14, 14); line(19, 12, 21, 19) }
+            Glyph.TYPE -> {
+                outline(2 to 8, 2 to 5, 14 to 5, 14 to 8)
+                line(8, 5, 8, 19); line(5, 19, 11, 19)
+                line(13, 11, 22, 11); line(13, 15, 22, 15); line(15, 19, 22, 19)
+            }
             Glyph.NOTES -> {
                 outline(18 to 13, 18 to 3, 4 to 3, 4 to 21, 16 to 21)
                 outline(10 to 17, 20 to 7, 22 to 9, 12 to 19, 9 to 20, 10 to 17)
             }
             Glyph.REFRESH -> {
-                drawArc(color, 10f, 280f, false, Offset(4 * unit, 4 * unit), Size(16 * unit, 16 * unit), style = Stroke(stroke, cap = StrokeCap.Round))
+                drawArc(ink, 10f, 280f, false, Offset(4 * unit, 4 * unit), Size(16 * unit, 16 * unit), style = Stroke(stroke, cap = StrokeCap.Round))
                 outline(15 to 7, 21 to 7, 21 to 2)
             }
             Glyph.LINK -> {
@@ -166,7 +177,7 @@ fun GlyphIcon(
             Glyph.CLOSE -> { line(6, 6, 18, 18); line(6, 18, 18, 6) }
             Glyph.CHECK -> outline(5 to 12, 10 to 17, 20 to 7)
             Glyph.CLOCK -> {
-                drawCircle(color, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
+                drawCircle(ink, 8.5f * unit, Offset(12 * unit, 12 * unit), style = Stroke(stroke))
                 outline(12 to 7, 12 to 12, 16 to 14)
             }
             Glyph.WARNING -> {
@@ -204,8 +215,8 @@ fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -
         colors = TopAppBarDefaults.topAppBarColors(containerColor = if (back == null)
             MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface),
         title = {
-            Crossfade(title, animationSpec = tween(LocalMotion.current.duration(190))) { label ->
-                Text(label, maxLines = if (!compact && back == null) 2 else 1, overflow = TextOverflow.Ellipsis,
+            Crossfade(title, animationSpec = tween(LocalMotion.current.duration(145))) { label ->
+                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                     style = when {
                         compact -> MaterialTheme.typography.titleMedium
@@ -223,24 +234,43 @@ fun Toolbar(title: String, back: (() -> Unit)? = null, actions: @Composable () -
 fun SectionTitle(title: String, actionLabel: String? = null, action: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-        if (actionLabel != null) TextButton(onClick = action) { Text(actionLabel) }
+        if (actionLabel != null) TextButton(onClick = action) {
+            Text(actionLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun matchedText(value: String, query: String): AnnotatedString {
+    val accent = MaterialTheme.colorScheme.primary
+    return remember(value, query, accent) {
+        val term = query.trim()
+        val first = if (term.isEmpty()) -1 else value.indexOf(term, ignoreCase = true)
+        if (first < 0) AnnotatedString(value) else buildAnnotatedString {
+            append(value)
+            addStyle(SpanStyle(color = accent, fontWeight = FontWeight.Bold), first, first + term.length)
+        }
     }
 }
 
 @Composable
 fun EntryRow(
     title: String, description: String = "", icon: Glyph = Glyph.BOOK, current: Boolean = false,
-    type: String = "", onClick: () -> Unit
+    type: String = "", query: String = "", ordinal: Int? = null, onClick: () -> Unit
 ) {
     Surface(onClick = onClick,
         modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp).then(if (current) Modifier.semantics { selected = true } else Modifier),
-        color = if (current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+        shape = RoundedCornerShape(8.dp),
+        color = if (current) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            GlyphIcon(icon, color = MaterialTheme.colorScheme.primary)
+            val iconColor = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            if (ordinal == null) GlyphIcon(icon, color = iconColor)
+            else Text(ordinal.toString().padStart(2, '0'), Modifier.clearAndSetSemantics { },
+                style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Serif, color = iconColor)
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(matchedText(title, query), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (type.isNotBlank()) {
                     Surface(Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(6.dp)) {
@@ -249,7 +279,7 @@ fun EntryRow(
                 }
                 if (description.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))
-                    Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(matchedText(description, query), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -281,40 +311,74 @@ fun sourceCover(archive: Archive, path: String, page: OpenPage? = null, cachedOn
         }
     }.value
 
+private fun verticalCoverText(text: String, limit: Int): String? {
+    val label = text.trim()
+    if (label.length !in 2..limit || !label.all { it in '\u3400'..'\u9fff' || it == '〇' }) return null
+    return label.toList().joinToString("\n")
+}
+
+internal data class VerticalCover(val title: String, val author: String?, val titleInset: Dp)
+
+internal fun verticalCover(title: String, author: String, width: Dp): VerticalCover? {
+    val lettering = verticalCoverText(title, 8) ?: return null
+    val signature = verticalCoverText(author, 5)
+    // A shared cover changes size in flight. Only its content can decide the column layout.
+    return VerticalCover(lettering, signature, width * if (signature != null) .26f else .04f)
+}
+
+private val bindingColors = listOf(
+    Color(0xFF84312D), Color(0xFF425C55), Color(0xFF414D64), Color(0xFF79553B), Color(0xFF674658)
+)
+
 @Composable
-fun BookCover(title: String, modifier: Modifier = Modifier, warm: Boolean = false, cover: ImageBitmap? = null) {
-    val color = MaterialTheme.colorScheme
+fun BookCover(
+    title: String, width: Dp, height: Dp, modifier: Modifier = Modifier,
+    author: String = "", cover: ImageBitmap? = null
+) {
+    val shape = RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp, topStart = 2.dp, bottomStart = 2.dp)
+    val binding = bindingColors[Math.floorMod(title.hashCode(), bindingColors.size)]
+    val foil = Color(0xFFFFF0CD)
+    val base = lerp(binding, MaterialTheme.colorScheme.primary, .08f)
     Surface(
-        // Every cover is paired with a visible, accessible title.
-        modifier = modifier.clearAndSetSemantics { }.shadow(4.dp, RoundedCornerShape(4.dp)).drawWithContent {
-            drawContent()
-            drawRect(Brush.horizontalGradient(
+        modifier = Modifier.size(width, height).then(modifier).clearAndSetSemantics { }.shadow(2.dp, shape).drawWithCache {
+            val spine = Brush.horizontalGradient(
                 0f to Color.Black.copy(alpha = .18f), .045f to Color.White.copy(alpha = .14f),
                 .069f to Color.Black.copy(alpha = .12f), .09f to Color.Transparent, 1f to Color.Transparent
-            ))
-        }, shape = RoundedCornerShape(topEnd = 5.dp, bottomEnd = 5.dp, topStart = 2.dp, bottomStart = 2.dp),
-        color = if (cover != null) color.surfaceContainerHigh else if (warm) color.secondaryContainer else color.primary,
-        contentColor = if (warm) color.onSecondaryContainer else color.onPrimary
+            )
+            onDrawWithContent {
+                drawContent()
+                if (cover == null) {
+                    drawRect(spine)
+                    drawRect(foil.copy(alpha = .55f), Offset(size.width * .13f, size.height * .075f),
+                        Size(size.width * .78f, size.height * .85f), style = Stroke(.65.dp.toPx()))
+                }
+            }
+        }, shape = shape, color = if (cover == null) base else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = foil
     ) {
         if (cover != null) {
             Image(cover, "原网页封面", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        } else BoxWithConstraints {
-            val letter = minOf(16.dp, maxWidth * .19f)
-            Canvas(Modifier.fillMaxSize()) {
-                val line = if (warm) color.onSecondaryContainer else color.onPrimary
-                drawLine(line.copy(alpha = 0.7f), Offset(size.width * 0.16f, size.height * 0.13f),
-                    Offset(size.width * 0.16f, size.height * 0.87f), strokeWidth = 1.dp.toPx())
-                (0..5).forEach { index ->
-                    val y = size.height * (0.70f + index * 0.028f)
-                    drawLine(line.copy(alpha = 0.29f), Offset(size.width * 0.28f, y), Offset(size.width * 0.82f, y), strokeWidth = 1.dp.toPx())
-                }
-            }
-            // This decorative spine repeats the scalable title beside it. Keep its lettering above the rules.
+        } else Box(Modifier.fillMaxSize()) {
+            val vertical = remember(title, author, width) { verticalCover(title, author, width) }
             val density = LocalDensity.current
-            Text(title, Modifier.align(Alignment.TopStart).padding(start = maxWidth * .24f, top = maxHeight * .12f, end = maxWidth * .06f),
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif, lineBreak = LineBreak.Heading,
-                    fontSize = with(density) { letter.toSp() }, lineHeight = with(density) { (letter * 1.25f).toSp() }),
-                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            // The adjacent title scales with font preferences. Lettering on the binding fits its physical bounds.
+            val letter = if (vertical == null) width * .139f
+                else minOf(width * .176f, height * .69f / (title.trim().length * 1.13f))
+            val style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif,
+                fontSize = with(density) { letter.toSp() }, lineHeight = with(density) { (letter * 1.13f).toSp() },
+                letterSpacing = with(density) { 0.dp.toSp() }, textAlign = TextAlign.Center)
+            if (vertical != null) {
+                Text(vertical.title, Modifier.align(Alignment.Center).padding(start = vertical.titleInset),
+                    style = style, softWrap = false)
+                vertical.author?.let { signature ->
+                    Text(signature, Modifier.align(Alignment.Center).padding(end = vertical.titleInset),
+                        style = style.copy(fontWeight = FontWeight.Normal, fontSize = with(density) { (width * .108f).toSp() },
+                            lineHeight = with(density) { (width * .14f).toSp() }), softWrap = false)
+                }
+            } else {
+                Text(title, Modifier.align(Alignment.Center).padding(start = width * .18f, end = width * .14f),
+                    style = style.copy(lineBreak = LineBreak.Heading), maxLines = 5, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -325,8 +389,8 @@ fun MessagePanel(message: String, detail: String = "", action: String? = null, o
     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(13.dp)) {
         GlyphIcon(Glyph.BOOK, size = 38.dp, color = MaterialTheme.colorScheme.primary)
-        Text(message, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(message, Modifier.semantics { heading() }, textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+        if (detail.isNotBlank()) Text(detail, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (action != null) Button(onClick = onAction) { Text(action) }
         if (alternate != null) TextButton(onClick = onAlternate) { Text(alternate) }
     }
@@ -356,5 +420,5 @@ fun ArchiveLoadingPanel(progress: ArchiveProgress, label: String = progress.stag
         val read = Formatter.formatShortFileSize(context, progress.received)
         progress.total?.let { "$read / ${Formatter.formatShortFileSize(context, it)}" } ?: read
     } else ""
-    LoadingPanel(label, listOf(item, bytes).filter(String::isNotBlank).joinToString(" · "), progress.fraction)
+    LoadingPanel(label, listOf(item, bytes).filter(String::isNotBlank).joinToString("　"), progress.fraction)
 }

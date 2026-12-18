@@ -25,12 +25,20 @@ internal val LocalBookTransition = compositionLocalOf<SharedTransitionScope?> { 
 @Composable
 internal fun Modifier.sharedCover(path: String): Modifier {
     LocalTabPage.current?.let { page -> return with(page) { tabCover(path) } }
+    return sharedArtwork("cover", path)
+}
+
+@Composable
+internal fun Modifier.sharedPortrait(path: String): Modifier = sharedArtwork("portrait", path)
+
+@Composable
+private fun Modifier.sharedArtwork(kind: String, path: String): Modifier {
     val transition = LocalBookTransition.current ?: return this
     val motion = LocalMotion.current
     if (!motion.moves || path.isBlank()) return this
     return with(transition) {
-        sharedElement(rememberSharedContentState("cover:$path"), LocalNavAnimatedContentScope.current,
-            boundsTransform = { _, _ -> tween(motion.duration(265)) })
+        sharedElement(rememberSharedContentState("$kind:$path"), LocalNavAnimatedContentScope.current,
+            boundsTransform = { _, _ -> tween(motion.duration(245)) })
     }
 }
 
@@ -38,7 +46,7 @@ internal fun Modifier.sharedCover(path: String): Modifier {
 internal fun Modifier.pressScale(source: MutableInteractionSource, down: Float = .985f): Modifier {
     if (!LocalMotion.current.moves) return this
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) down else 1f, tween(if (pressed) 80 else 155))
+    val scale by animateFloatAsState(if (pressed) down else 1f, tween(if (pressed) 70 else 125))
     return graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
@@ -73,13 +81,13 @@ internal fun Modifier.reveal(key: Any?, direction: Int = 0): Modifier {
     LaunchedEffect(progress, motion) {
         shown = true
         if (motion == Motion.OFF) progress.snapTo(1f)
-        else if (progress.value < 1f) progress.animateTo(1f, tween(motion.duration(260), easing = LinearOutSlowInEasing))
+        else if (progress.value < 1f) progress.animateTo(1f, tween(motion.duration(165), easing = LinearOutSlowInEasing))
     }
     if (motion == Motion.OFF) return this
     return graphicsLayer {
-        alpha = .65f + .35f * progress.value
+        alpha = .78f + .22f * progress.value
         val remaining = if (motion.moves) 1f - progress.value else 0f
-        translationX = direction * remaining * minOf(size.width * .16f, 72.dp.toPx())
-        translationY = if (direction == 0) remaining * 9.dp.toPx() else 0f
+        translationX = direction * remaining * minOf(size.width * .065f, 24.dp.toPx())
+        translationY = if (direction == 0) remaining * 5.dp.toPx() else 0f
     }
 }

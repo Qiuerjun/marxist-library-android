@@ -20,7 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -147,19 +147,20 @@ internal fun BasicPdfScreen(
             }
         }
         if (book != null) {
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 5.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                IconAction(Glyph.BACK, "上一页", shownPage > 1) { go(shownPage - 1) }
-                TextButton(onClick = { jumping = true }, modifier = Modifier.semantics {
-                    contentDescription = "第 $shownPage 页，共 ${book.count} 页，跳到指定页"
-                }) { Text("$shownPage / ${book.count} 页") }
-                IconAction(Glyph.NEXT, "下一页", shownPage < book.count) { go(shownPage + 1) }
-                TextButton(onClick = { scale = (scale - 0.25f).coerceAtLeast(1f) }, enabled = scale > 1f) { Text("缩小") }
-                TextButton(onClick = { scale = 1f }, modifier = Modifier.semantics {
-                    contentDescription = "缩放 ${(scale * 100).toInt()}%，恢复适宽"
-                }) { Text("${(scale * 100).toInt()}%") }
-                TextButton(onClick = { scale = (scale + 0.25f).coerceAtMost(2.5f) }, enabled = scale < 2.5f) { Text("放大") }
+            Surface {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                    IconAction(Glyph.BACK, "上一页", shownPage > 1) { go(shownPage - 1) }
+                    TextButton(onClick = { jumping = true }, modifier = Modifier.semantics {
+                        contentDescription = "第 $shownPage 页，共 ${book.count} 页，跳到指定页"
+                    }) { Text("$shownPage / ${book.count} 页") }
+                    IconAction(Glyph.NEXT, "下一页", shownPage < book.count) { go(shownPage + 1) }
+                    TextButton(onClick = { scale = (scale - 0.25f).coerceAtLeast(1f) }, enabled = scale > 1f) { Text("缩小") }
+                    TextButton(onClick = { scale = 1f }, modifier = Modifier.semantics {
+                        contentDescription = "缩放 ${(scale * 100).toInt()}%，恢复适宽"
+                    }) { Text("${(scale * 100).toInt()}%") }
+                    TextButton(onClick = { scale = (scale + 0.25f).coerceAtMost(2.5f) }, enabled = scale < 2.5f) { Text("放大") }
+                }
             }
         }
     }

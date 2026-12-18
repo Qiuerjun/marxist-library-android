@@ -43,7 +43,7 @@ internal fun pageTransition(motion: Motion, back: Boolean, tracking: Boolean = f
         return fadeIn(spec) togetherWith fadeOut(spec)
     }
     val direction = if (back) -1 else 1
-    val duration = motion.duration(if (back) 260 else 285)
+    val duration = motion.duration(if (back) 220 else 260)
     val easing = if (tracking) LinearEasing else FastOutSlowInEasing
     val enter = slideInHorizontally(tween(duration, easing = easing)) {
         direction * if (back) it / 4 else it

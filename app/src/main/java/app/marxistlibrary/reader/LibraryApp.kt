@@ -31,7 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -56,9 +55,22 @@ class LibraryApp : Application(), Configuration.Provider {
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setJobSchedulerJobIdRange(10_000, 29_999).build()
 
+    private val savedPreferences = MutableStateFlow(ReadingSettings())
+    private val loaded = MutableStateFlow(false)
+    val preferences = savedPreferences.asStateFlow()
+    val preferencesReady = loaded.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         if (Process.myUid() != applicationInfo.uid) return
+        // Start the single DataStore subscription alongside Room and the seed catalog.
+        // Publish the actual palette before letting the activity draw its first frame.
+        scope.launch {
+            settings.values.collect { value ->
+                savedPreferences.value = value
+                loaded.value = true
+            }
+        }
         scope.launch {
             archive.installSeed()
             runCatching { archive.trimCache() }
@@ -104,18 +116,16 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val mirrors = app.mirrors
     val downloads = app.downloads
     val settings = app.settings
-    private val loaded = MutableStateFlow(false)
-    val preferencesReady = loaded.asStateFlow()
-    val preferences = settings.values.onEach { loaded.value = true }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ReadingSettings())
+    val preferences = app.preferences
+    val preferencesReady = app.preferencesReady
     // Keep live results across short tab switches, then release them instead of showing stale rows on return.
     private val whileBrowsing = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0)
     val catalog = app.database.library().homeCatalog().stateIn(viewModelScope, whileBrowsing, emptyList())
     val updates = app.database.library().updates().stateIn(viewModelScope, whileBrowsing, emptyList())
-    val catalogCount = archive.catalogCount.stateIn(viewModelScope, whileBrowsing, 0)
+    val catalogCount by lazy { archive.catalogCount.stateIn(viewModelScope, whileBrowsing, 0) }
     val recent = library.history.stateIn(viewModelScope, whileBrowsing, null)
-    val favorites = library.favorites.stateIn(viewModelScope, whileBrowsing, null)
-    val gridView = settings.gridView.stateIn(viewModelScope, whileBrowsing, false)
+    val favorites by lazy { library.favorites.stateIn(viewModelScope, whileBrowsing, null) }
+    val gridView by lazy { settings.gridView.stateIn(viewModelScope, whileBrowsing, false) }
     internal val appUpdates by lazy { AppUpdates(application, viewModelScope) }
     private val notices = Channel<String>(Channel.BUFFERED)
     val messages = notices.receiveAsFlow()

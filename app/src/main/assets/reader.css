@@ -126,8 +126,11 @@ h1, h2, h3, .reader-chapter, .reader-heading {
 
 .reader-heading {
     display: block;
-    margin: .7em 0 .45em;
-    font-size: 1.45em;
+    margin: .55em 0 .4em;
+    letter-spacing: .04em;
+    text-wrap: balance;
+    line-height: 1.42;
+    font-size: 1.5em;
     font-weight: bold;
 }
 
@@ -151,9 +154,61 @@ h1, h2, h3, .reader-chapter, .reader-heading {
 .reader-date[data-author]::before { content: attr(data-author); display: block; margin: .65em 0 .25em; }
 .reader-date summary { cursor: pointer; list-style: none; }
 .reader-date summary::-webkit-details-marker { display: none; }
-.reader-date summary::after { content: "  ·  出处"; color: var(--accent); font-size: .87em; }
+.reader-date summary::after { content: "出处"; margin-inline-start: .8em; color: var(--accent); font-size: .87em; }
 .reader-chapter::before { content: ""; display: block; width: 3em; margin: 0 auto .85em; border-top: 1px solid var(--rule); }
 .reader-trail:not([open]) + hr { display: none; }
+.reader-publication {
+    font-size: .86em;
+    line-height: 1.6;
+    margin: .3em 0;
+}
+.reader-heading + br:has(+ .reader-publication),
+.reader-publication + br:has(+ hr) { display: none; }
+.reader-contents + a:empty + hr + br,
+.reader-trail-rule, .reader-edition-tools + a:empty + hr + br { display: none; }
+.reader-edition-tools {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: baseline;
+    column-gap: 1.5em;
+}
+.reader-edition-tools details[open] { width: 100%; }
+.reader-edition-tools .reader-trail { margin: 0; }
+.reader-edition-tools .reader-trail summary { font-size: .81em; }
+.reader-edition-tools + a:empty + hr { margin: .65em auto 1.1em; width: 3em; }
+.reader-edition-tools + a:empty + hr + br + h3 {
+    font-weight: 600;
+    margin: .8em 0;
+    text-wrap: balance;
+}
+.reader-heading a[data-reader-footnote] { font-size: .58em; vertical-align: .48em; }
+.reader-publication summary { text-align: center; cursor: pointer; list-style: none; padding: .45em 0; }
+.reader-publication summary::-webkit-details-marker { display: none; }
+.reader-publication summary::after { content: "版本与出处"; color: var(--accent); display: block; font-size: .9em; }
+.reader-publication[open] summary::after { content: "收起出处"; }
+.reader-publication table { margin: .35em 0; text-align: start; }
+.reader-publication td { border: 0; }
+.reader-publication + hr, .reader-publication + br + hr { display: none; }
+.reader-contents { font-size: .9em; line-height: 1.8; }
+.reader-contents summary {
+    cursor: pointer;
+    width: fit-content;
+    padding: .5em 1em;
+    margin: 0 auto;
+    color: var(--accent);
+    text-align: center;
+    font-size: .9em;
+}
+.reader-contents table { margin: .65em 0; }
+.reader-contents td { text-align: start; padding: 0; border: 0; }
+.reader-contents a { padding-block: .3em; text-decoration: none; }
+.reader-contents + a:empty + hr + br + h3 { margin-top: 1em; text-wrap: balance; }
+.reader-edition-tools + a:empty + hr + br + h3 a[data-reader-footnote],
+.reader-contents + a:empty + hr + br + h3 a[data-reader-footnote] { font-size: .7em; }
+.reader-contents a:active { text-decoration: underline; }
+.reader-contents a[href^="#"] { overflow-wrap: anywhere; }
+.reader-contents + hr, .reader-contents + a:empty + hr { margin: .75em auto; width: 3em; }
 .reader-edition { font-size: .82em; }
 .reader-edition summary { cursor: pointer; color: var(--accent); }
 .reader-edition p { text-indent: 0; }
@@ -170,13 +225,14 @@ h1, h2, h3, .reader-chapter, .reader-heading {
 .reader-author { border-inline-start-style: dotted; }
 
 .reader-trail {
-    margin-bottom: .7em;
+    margin-bottom: .3em;
     color: var(--accent);
 }
 
 .reader-trail summary {
-    font-size: .8em;
-    padding: .4em 0;
+    font-size: .76em;
+    text-align: center;
+    padding: .55em 0;
     cursor: pointer;
 }
 
@@ -224,7 +280,7 @@ blockquote {
     margin: 1.2em 0;
     padding-inline: .85em;
     font-size: .96em;
-    line-height: 1.8;
+    line-height: var(--spacing);
     hanging-punctuation: first allow-end;
     text-wrap: pretty;
 }
@@ -268,6 +324,24 @@ hr {
     border: 0;
     border-top: 1px solid var(--rule);
     margin: 1.6em 0;
+}
+
+::highlight(reader-voice) {
+    background-color: var(--voice);
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+}
+
+.reader-voice-overlay, .reader-voice-overlay span {
+    position: absolute;
+    pointer-events: none;
+    user-select: none;
+}
+
+.reader-voice-overlay { left: 0; top: 0; }
+.reader-voice-overlay span {
+    background-color: var(--voice);
+    box-shadow: inset 0 -1px var(--accent);
 }
 
 mark[data-library-mark] {

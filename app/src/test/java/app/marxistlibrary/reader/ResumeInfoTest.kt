@@ -3,10 +3,43 @@ package app.marxistlibrary.reader
 import app.marxistlibrary.reader.ui.browseEntries
 import app.marxistlibrary.reader.ui.resumeInfo
 import app.marxistlibrary.reader.ui.shelfProgress
+import app.marxistlibrary.reader.ui.searchExcerpt
+import androidx.compose.ui.unit.dp
+import app.marxistlibrary.reader.ui.verticalCover
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ResumeInfoTest {
+    @Test
+    fun excerptKeepsMatchingTextAndSupplementaryCharactersIntact() {
+        assertEquals("…𠮷一二三四五文库", searchExcerpt("甲".repeat(160) + "𠮷一二三四五文库", "文库"))
+        assertEquals("甲".repeat(149), searchExcerpt("甲".repeat(149) + "𠮷", "其他"))
+        assertEquals("经典文献", searchExcerpt("经典文献", "文獻"))
+    }
+
+    @Test
+    fun onlyShortChineseTitlesUseVerticalLettering() {
+        fun cover(text: String) = verticalCover(text, "", 94.dp)?.title
+        assertEquals("国\n家\n与\n革\n命", cover(" 国家与革命 "))
+        assertEquals(null, cover("罗莎·卢森堡"))
+        assertEquals(null, cover("共产党宣言（1872）"))
+        assertEquals(null, cover("马克思恩格斯选集第一卷"))
+        assertEquals(null, cover("𠮷文"))
+    }
+
+    @Test
+    fun sharedCoverKeepsSignatureAndColumnPositionsAtEveryDestination() {
+        for (width in listOf(94, 60, 100, 66, 86)) {
+            val signed = requireNotNull(verticalCover("哥达纲领批判", "马克思", width.dp))
+            assertEquals("哥\n达\n纲\n领\n批\n判", signed.title)
+            assertEquals("马\n克\n思", signed.author)
+            assertEquals(.26f, signed.titleInset.value / width, .001f)
+            val unsigned = requireNotNull(verticalCover("哥达纲领批判", "", width.dp))
+            assertEquals(null, unsigned.author)
+            assertEquals(.04f, unsigned.titleInset.value / width, .001f)
+        }
+    }
+
     private val book = CatalogEntry("book", "book", "", "国家与革命", "列宁", "推荐")
     private val chapter = CatalogEntry("chapter", "chapter", "", "第一版序言", "列宁", "作品")
     private val position = ReadingPosition("chapter", "chapter", chapter.title, "", "p3", "国家问题", 0, 1)
@@ -22,10 +55,17 @@ class ResumeInfoTest {
     }
 
     @Test
+    fun openingTitleWithNoteDoesNotRepeatInResumeExcerpt() {
+        val start = position.copy(quote = "第一版序言[13]")
+        assertEquals("列宁", resumeInfo(start, chapter, null).detail)
+        assertEquals("国家问题[13]", resumeInfo(start.copy(quote = "国家问题[13]"), chapter, null).context)
+    }
+
+    @Test
     fun directChapterLinkShowsTheBookWithoutChangingItsResumeTarget() {
         val info = resumeInfo(position, chapter, book)
         assertEquals(book.title, info.title)
-        assertEquals("列宁 · 第一版序言", info.detail)
+        assertEquals("列宁\n第一版序言", info.detail)
         assertEquals(book.path, info.coverPath)
         assertEquals("chapter", DocumentRoute.from(position).path)
     }
@@ -45,7 +85,7 @@ class ResumeInfoTest {
     fun authorDirectoryIsNotTreatedAsBook() {
         val info = resumeInfo(position, chapter, book.copy(title = "列宁", category = "作者"))
         assertEquals(chapter.title, info.title)
-        assertEquals("列宁 · 国家问题", info.detail)
+        assertEquals("列宁\n国家问题", info.detail)
         assertEquals(position.path, info.coverPath)
     }
 }

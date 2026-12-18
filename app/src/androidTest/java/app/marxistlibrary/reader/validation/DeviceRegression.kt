@@ -464,7 +464,7 @@ class DeviceRegression : Instrumentation() {
             delay(550)
             awaitControl("清空搜索")
             // The results after the author vary with the directories already synchronised.
-            val author = "马克思 · 作者"
+            val author = "作者"
             val before = settledResult(author)
             val distance = (85 * window.resources.displayMetrics.density).toInt()
             swipe(width / 2, y + distance, width / 2, y, duration = 760)
@@ -498,6 +498,17 @@ class DeviceRegression : Instrumentation() {
             val afterShortcut = settledResult(author)
             check(kotlin.math.abs(result.top - afterShortcut.top) < 5) {
                 "Rapid tab changes lost the search position: $result to $afterShortcut"
+            }
+            // Unlike a pager swipe, tapping the search field explicitly requests keyboard input.
+            tapTab(left)
+            settledResult("浏览文库")
+            val root = uiAutomation.rootInActiveWindow
+            val hint = if (accessible(root, "搜索作者、作品与离线正文", true) != null)
+                "搜索作者、作品与离线正文" else "搜索文库与离线正文"
+            tap(settledResult(hint))
+            awaitControl("清空搜索")
+            withTimeout(5_000) {
+                while (uiAutomation.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isEditable != true) delay(100)
             }
         } finally {
             runOnMainSync { activity.finish() }
@@ -586,7 +597,11 @@ class DeviceRegression : Instrumentation() {
         val html = buildString {
             append("""<table><tr><td><div class="reader-source-links"><a href="https://example.org/">中文马克思主义文库</a> -&gt;
                 <a href="https://example.org/chinese/lenin/index.htm">列宁</a></div>
-                <p data-reading-anchor id="book">样本文献</p><h4>样本副标题</h4>
+                <p data-reading-anchor id="book">样本文献</p>
+                <div align="right"><table><tr><td data-reading-anchor id="edition">某作者写于1917年<br>原文是俄文</td></tr></table></div>
+                <div align="center"><table><tr><td data-reading-anchor id="index"><a href="#one">序</a>
+                <a href="#two">Ø 一</a><a href="#long">Ø 二</a></td></tr></table></div>
+                <h4>样本副标题</h4>
                 <p data-reading-anchor id="date">（1917年8—9月）<br>来源：样本</p>
                 <p data-reading-anchor id="chapter">第一版序言</p><div class="reader-source-links">附录</div>
                 <p id="one" data-reading-anchor>起始段落末尾</p><p id="two" data-reading-anchor>第二段的开头。正文注号〖1〗。</p>
@@ -597,6 +612,13 @@ class DeviceRegression : Instrumentation() {
             append("这是用于语音续读的连续内容。".repeat(8_000))
             append("</p>")
             for (number in 1..320) append("""<p id="speech$number" data-reading-anchor>可朗读的第 $number 段正文。</p>""")
+            append("""<table><tr><td data-reading-anchor id="wrapper">
+                <a href="/library">中文马克思主义文库</a> -&gt; <a href="/author">作者</a><hr>
+                <p data-reading-anchor id="preface">001）出版说明</p><br><br>
+                　　首段含<b>加粗</b>文字。<br><br>　　次段内容。<br><br>
+                <p data-reading-anchor id="signature" align="right">编者署名</p><hr>
+                <div data-reading-anchor id="nav"><a href="/toc">目录</a> <a href="/next">下一页</a></div>
+                </td></tr></table>""")
             append("<h2>注释</h2><p>〖1〗 这是解释正文的第一条原注。</p><p>〖2〗 这条没有引用。</p></td></tr></table>")
         }
         try {
@@ -619,17 +641,29 @@ class DeviceRegression : Instrumentation() {
                 while (javascript(view, "typeof window.wenkaiLoaded === 'boolean'") != "true") delay(100)
             }
             check(javascript(view, "window.wenkaiLoaded") == "true") { "Bundled WenKai font failed to load" }
-            check(javascript(view, """
+            val layout = javascript(view, """
                 (function () {
                     var trail = document.querySelector('details.reader-trail');
                     if (!trail || trail.open || trail.querySelectorAll('a').length !== 2) return false;
+                    var record = document.querySelector('.reader-publication');
+                    if (!record || record.open || !record.querySelector('#edition')) return false;
+                    if (!window.archiveReader.go({anchor: 'edition', offset: 2}) || !record.open) return false;
+                    record.open = false;
+                    var index = document.querySelector('details.reader-contents');
+                    if (!index) return 'No inline contents';
+                    if (index.open || index.querySelectorAll('a').length !== 3 ||
+                        index.querySelectorAll('.reader-source-indent').length !== 2 ||
+                        !index.querySelector('#index').textContent.includes('Ø 一')) return 'Contents text or links changed';
+                    if (!window.archiveReader.go({anchor: 'index', offset: 1}) || !index.open) return 'Did not restore inside contents';
+                    index.open = false;
                     trail.querySelector('summary').click();
                     return trail.open && document.querySelectorAll('td > .reader-source-links').length === 1 &&
                         document.querySelector('#book.reader-heading') &&
                         document.querySelector('#date.reader-date[data-author="列宁"] details') &&
                         !!document.querySelector('#chapter.reader-chapter');
                 }())
-            """) == "true")
+            """)
+            check(layout == "true") { "Archive typography check failed: $layout" }
             check(javascript(view, """
                 (function () {
                     var reader = window.archiveReader;
@@ -696,19 +730,65 @@ class DeviceRegression : Instrumentation() {
                         inline && inline.text.indexOf('行间说明') >= 0 && inline.text.indexOf('第一行') < 0);
                 }())
             """.trimIndent()) == "true")
+            val speechPaint = javascript(view, """
+                (function () {
+                    var reader = window.archiveReader;
+                    reader.gestures(false, false, false);
+                    var chunks = reader.speech({block:0, offset:0}).chunks;
+                    function piece(anchor) { return chunks.find(function (c) { return c.anchor === anchor; }); }
+                    function marked() {
+                        if (window.CSS && CSS.highlights && window.Highlight) {
+                            var highlight = CSS.highlights.get('reader-voice');
+                            return highlight && Array.from(highlight)[0].toString();
+                        }
+                        return document.querySelector('.reader-voice-overlay span') && 'overlay';
+                    }
+                    var line = piece('line'), rare = piece('rare'), second = piece('two');
+                    if (line.text !== '第一行 第二行') return 'line break';
+                    reader.speaking(line.block, 4, 7);
+                    if (!['第二行','overlay'].includes(marked())) return 'line cue';
+                    reader.speaking(rare.block, 3, 6);
+                    if (!['𠮷乙','overlay'].includes(marked())) return 'supplementary cue';
+                    reader.speaking(second.block, 1, 4);
+                    if (!['二段的','overlay'].includes(marked())) return 'cross-mark cue';
+                    reader.marks([{anchor:'two', offset:0, selection:'第二段'}]);
+                    if (!['二段的','overlay'].includes(marked())) return 'redraw';
+                    var later = chunks.find(function (c) { return c.anchor === 'long' && c.offset > 30000; });
+                    reader.speaking(later.block, later.offset, later.offset + 4);
+                    if (scrollY < 500 || !marked()) return 'continuous follow';
+                    reader.speaking(null);
+                    if (marked() || document.querySelector('#two mark').textContent !== '第二段') return 'clear';
+                    reader.typography({paged:'yes'}, false);
+                    reader.speaking(later.block, later.offset, later.offset + 4);
+                    if (scrollX < 500 || !marked()) return 'column follow';
+                    reader.speaking(null);
+                    reader.typography({paged:'no'}, false);
+                    return true;
+                }())
+            """.trimIndent())
+            check(speechPaint == "true") { "Speech cue check failed: $speechPaint" }
             check(javascript(view, """
                 (function () {
                     var cursor = {block:0, offset:0};
-                    var last = false, long = 0;
+                    var last = false, long = 0, mixed = [];
                     for (var i = 0; cursor && i < 30; i++) {
                         var page = window.archiveReader.speech(cursor);
                         if (page.chunks.length > 60) return false;
                         page.chunks.forEach(function (piece) {
                             if (piece.anchor === 'long') long += piece.text.length;
                             if (piece.anchor === 'speech320') last = true;
+                            if (['wrapper','preface','signature','nav'].includes(piece.anchor)) mixed.push(piece);
                         });
                         cursor = page.next;
                     }
+                    if (mixed.map(function (p) { return p.text; }).join('|') !==
+                        '001）出版说明|首段含加粗文字。|次段内容。|编者署名') return false;
+                    var reader = window.archiveReader;
+                    reader.speaking(mixed[1].block, 2, 6);
+                    if (window.CSS && CSS.highlights && window.Highlight) {
+                        if (Array.from(CSS.highlights.get('reader-voice'))[0].toString() !== '含加粗文') return false;
+                    } else if (!document.querySelector('.reader-voice-overlay span')) return false;
+                    reader.speaking(null);
                     return last && long === document.getElementById('long').textContent.length && cursor === null;
                 }())
             """.trimIndent()) == "true")
@@ -817,7 +897,27 @@ class DeviceRegression : Instrumentation() {
             delay(300)
             tapCenter()
             checkReaderToolbar()
+            delay(450)
             check(javascript(first, "window.archiveReader.go({anchor:'p35'})") == "true")
+            delay(350)
+            suspend fun lineOnScreen(): Double {
+                val screen = IntArray(2)
+                runOnMainSync { first.getLocationOnScreen(screen) }
+                return screen[1] + javascript(first,
+                    "document.getElementById('p37').getBoundingClientRect().top * devicePixelRatio").toDouble()
+            }
+            val originalLine = lineOnScreen()
+            tapCenter()
+            delay(750)
+            check(accessible(uiAutomation.rootInActiveWindow, "阅读操作") == null)
+            val hiddenLine = lineOnScreen()
+            tapCenter()
+            checkReaderToolbar()
+            delay(450)
+            val restoredLine = lineOnScreen()
+            check(kotlin.math.abs(originalLine - hiddenLine) <= 4 && kotlin.math.abs(originalLine - restoredLine) <= 4) {
+                "Reading line moved while toggling tools: $originalLine, $hiddenLine, $restoredLine"
+            }
             withTimeout(8_000) {
                 while (app.library.mostRecent(ref.path)?.anchor != branch + "p35") delay(80)
             }

@@ -4,9 +4,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -15,6 +18,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
@@ -51,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,12 +70,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 private const val ResultsPerPage = 60
+private data class Passage(val match: ParagraphMatch, val excerpt: String)
+
+// Keep the original paragraph for navigation. Only the visible snippet follows the match.
+internal fun searchExcerpt(text: String, query: String): String {
+    val term = query.trim()
+    val index = if (term.isEmpty()) -1 else text.indexOf(term, ignoreCase = true)
+    var start = (index - 6).coerceAtLeast(0)
+    if (start > 0 && text[start].isLowSurrogate()) start--
+    var end = minOf(start + 150, text.length)
+    if (end < text.length && text[end].isLowSurrogate()) end--
+    return (if (start == 0) "" else "…") + text.substring(start, end)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     model: LibraryModel, open: (DocumentRoute) -> Unit, settings: () -> Unit,
-    initialCollection: String = "", initialTitle: String = "", back: (() -> Unit)? = null
+    initialCollection: String = "", initialTitle: String = "", back: (() -> Unit)? = null,
+    editQuery: Boolean = false, onEditing: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -99,7 +117,7 @@ fun SearchScreen(
     val active = if (body) query.isNotBlank() && !needsTerm
         else query.isNotBlank() || author.isNotEmpty() || collection.isNotEmpty() || kind != null
     var entries by remember { mutableStateOf(emptyList<CatalogEntry>()) }
-    var paragraphs by remember { mutableStateOf(emptyList<ParagraphMatch>()) }
+    var paragraphs by remember { mutableStateOf(emptyList<Passage>()) }
     var working by remember(query, body, author, collection, kind, coverage, revision, readerPage) { mutableStateOf(active) }
     var failure by remember(query, body, author, collection, kind, coverage, revision, readerPage) { mutableStateOf(false) }
     // A short loading list would clamp the restored result position before Room returns.
@@ -112,7 +130,11 @@ fun SearchScreen(
             try {
                 if (readerPage == 0 && query.isNotBlank()) delay(160)
                 if (body) {
-                    paragraphs = model.archive.findParagraphs(query, author, collection, ResultsPerPage + 1, readerPage * ResultsPerPage)
+                    val term = query
+                    val matches = model.archive.findParagraphs(term, author, collection, ResultsPerPage + 1, readerPage * ResultsPerPage)
+                    paragraphs = withContext(Dispatchers.Default) {
+                        matches.map { Passage(it, searchExcerpt(it.text, term)) }
+                    }
                     if (paragraphs.isEmpty() && readerPage > 0) page = 0
                 } else {
                     entries = model.archive.findCatalog(query, author, collection, format = kind,
@@ -130,6 +152,11 @@ fun SearchScreen(
     }
     val applied = listOfNotNull(author.ifBlank { null }, collectionTitle.ifBlank { null }, kind?.label)
     val next = (if (body) paragraphs.size else entries.size) > ResultsPerPage
+    // Only the home search field requests input. Swiping to Search preserves the result position.
+    val input = remember { FocusRequester() }
+    LaunchedEffect(editQuery, working) {
+        if (editQuery && !working) scroll.scrollToItem(0)
+    }
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
@@ -137,18 +164,22 @@ fun SearchScreen(
         // Leave room for the first match above the keyboard. Keep the directory's back button.
         if (typing && back == null) Spacer(Modifier.statusBarsPadding())
         else Toolbar("搜索", back) { IconAction(Glyph.SETTINGS, "设置", action = settings) }
-        LazyColumn(Modifier.weight(1f).reveal(body to page, if (body) 1 else -1), state = if (working) loadingScroll else scroll,
+        LazyColumn(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 720.dp).reveal(body to page, if (body) 1 else -1), state = if (working) loadingScroll else scroll,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
             item("query") {
-                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().horizontalControl(),
+                if (editQuery && !working) LaunchedEffect(input) {
+                    input.requestFocus()
+                    onEditing()
+                }
+                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().horizontalControl().focusRequester(input),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant),
+                        unfocusedBorderColor = Color.Transparent),
                     shape = RoundedCornerShape(28.dp), placeholder = { Text("作者、作品或关键词", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { GlyphIcon(Glyph.FIND, color = MaterialTheme.colorScheme.primary) },
+                    leadingIcon = { GlyphIcon(Glyph.FIND, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (query.isNotBlank()) IconAction(Glyph.CLOSE, "清空搜索") { query = "" }
@@ -191,16 +222,18 @@ fun SearchScreen(
                 failure -> item { MessagePanel("搜索暂时无法完成", "可修改关键词或搜索范围后重试") }
                 body && paragraphs.isEmpty() -> item { MessagePanel("未找到正文结果", "可调整关键词或筛选范围") }
                 !body && entries.isEmpty() -> item { MessagePanel("未找到书目", "可同步更多目录，或打开站内在线搜索") }
-                body -> items(paragraphs.take(ResultsPerPage), key = { it.id }) { paragraph ->
+                body -> items(paragraphs.take(ResultsPerPage), key = { it.match.id }) { (paragraph, excerpt) ->
                     val title = paragraph.title?.takeIf(String::isNotBlank) ?: paragraph.path.substringAfterLast('/')
-                    EntryRow(title, paragraph.text.take(150), Glyph.FIND) {
+                    EntryRow(title, excerpt, Glyph.FIND, query = query) {
                         submit()
                         open(DocumentRoute(paragraph.path, paragraph.anchor, title = title,
                             quote = paragraph.text.take(75), digest = paragraph.digest))
                     }
                 }
                 else -> items(entries.take(ResultsPerPage), key = { it.key }) { entry ->
-                    EntryRow(entry.title, listOf(entry.author, entry.category).filter(String::isNotBlank).joinToString(" · ")) {
+                    val byline = entry.author.takeUnless { it == entry.title }.orEmpty()
+                    val detail = listOf(byline, entry.category).filter(String::isNotBlank).distinct().joinToString("　")
+                    EntryRow(entry.title, detail, query = query) {
                         submit()
                         open(entry.route())
                     }
@@ -263,15 +296,28 @@ private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit
         }
     }
     SectionTitle("常用作者")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        authors.forEach { entry ->
-            Surface(onClick = { search(entry.title) }, shape = RoundedCornerShape(10.dp)) {
-                Text(entry.title, Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 14.dp),
-                    style = MaterialTheme.typography.bodyMedium)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val nameWidth = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.fontSize.toDp() * 6 }
+        val columns = if (maxWidth >= (nameWidth + 46.dp) * 3) 3 else if (maxWidth >= (nameWidth + 46.dp) * 2) 2 else 1
+        Column {
+            authors.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { entry ->
+                        Surface(onClick = { search(entry.title) }, modifier = Modifier.weight(1f),
+                            color = Color.Transparent, shape = RoundedCornerShape(8.dp)) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AuthorMedallion(entry.path, entry.title, 28.dp)
+                                Text(entry.title, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(10.dp))
     if (recent.isNotEmpty()) {
         SectionTitle("最近阅读")
         recent.take(3).forEach { position ->

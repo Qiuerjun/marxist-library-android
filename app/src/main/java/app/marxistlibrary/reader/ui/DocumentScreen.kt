@@ -2,6 +2,7 @@ package app.marxistlibrary.reader.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -263,7 +268,7 @@ fun DocumentScreen(
             )
             DirectoryPage(
                 model = model, page = current, title = entry?.title ?: current.title, author = entry?.author.orEmpty(), origin = origin,
-                back = back, favorite = favorite, toggleFavorite = { toggleFavorite(current) },
+                authorPage = entry?.category == "作者", back = back, favorite = favorite, toggleFavorite = { toggleFavorite(current) },
                 refresh = pickSource, progress = progress, problem = problem,
                 trail = trail,
                 openAncestor = { index ->
@@ -308,7 +313,7 @@ private fun DocumentSources(
     AlertDialog(onDismissRequest = dismiss, title = { Text("内容来源") }, text = {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp)) {
             item {
-                Text(if (origin.isBlank()) "当前页面来自本机目录" else "当前副本 · $origin")
+                Text(if (origin.isBlank()) "当前页面来自本机目录" else "当前副本来自$origin")
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
             if (hasLocal) item { EntryRow("使用离线副本", icon = Glyph.BOOK, onClick = local) }
@@ -328,7 +333,7 @@ internal fun selectedChapters(downloadable: List<Chapter>, selected: Set<String>
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DirectoryPage(
-    model: LibraryModel, page: OpenPage, title: String, author: String, origin: String, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
+    model: LibraryModel, page: OpenPage, title: String, author: String, origin: String, authorPage: Boolean, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
     refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, openAncestor: (Int) -> Unit,
     openChapter: (Chapter) -> Unit,
     openLatest: () -> Unit, readPage: () -> Unit, download: (List<Chapter>) -> Unit, openOriginal: () -> Unit, search: () -> Unit
@@ -339,21 +344,27 @@ private fun DirectoryPage(
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var filter by rememberSaveable { mutableStateOf("") }
-    val shown = page.chapters.filter { it.title.contains(filter.trim(), ignoreCase = true) }
-    val downloadable = page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) }
+    val shown = remember(page.chapters, filter) {
+        val term = filter.trim()
+        if (term.isEmpty()) page.chapters else page.chapters.filter { it.title.contains(term, ignoreCase = true) }
+    }
+    val downloadable = remember(page.chapters) { page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) } }
+    var more by remember { mutableStateOf(false) }
+    BackHandler(selectionMode) { selectionMode = false }
     val chosen = if (selectionMode && page.details.downloadsAllowed) selectedChapters(downloadable, selected) else null
     val haptic = LocalHapticFeedback.current
     val motion = LocalMotion.current
     val details: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (trail.isNotEmpty()) DirectoryBreadcrumbs(trail, title, openAncestor)
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    BookCover(title, Modifier.size(width = 86.dp, height = 118.dp).sharedCover(page.ref.path), warm = true, cover = cover)
+            Surface(Modifier.fillMaxWidth(), color = Color.Transparent) {
+                Row(Modifier.padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (authorPage && cover == null) AuthorMedallion(page.ref.path, title, 72.dp, shared = true)
+                    else BookCover(title, 86.dp, 118.dp, Modifier.sharedCover(page.ref.path), author = author, cover = cover)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(title, style = MaterialTheme.typography.headlineMedium)
-                        if (author.isNotBlank()) Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(if (page.digest.isBlank()) "本机目录 · ${page.chapters.size} 个条目" else "${page.chapters.size} 个条目",
+                        if (author.isNotBlank() && author != title) Text(author, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (page.digest.isBlank()) "本机目录，共 ${page.chapters.size} 个条目" else "${page.chapters.size} 个条目",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (origin.isNotBlank()) Text(origin, style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -361,44 +372,56 @@ private fun DirectoryPage(
                 }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("开始或继续阅读") }
-                val size by animateFloatAsState(if (favorite && motion.moves) 1.16f else 1f, tween(motion.duration(230)))
-                val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(motion.duration(220)))
+                if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("阅读") }
+                val size by animateFloatAsState(if (favorite && motion.moves) 1.16f else 1f, tween(motion.duration(170)))
+                val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(motion.duration(160)))
                 TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggleFavorite() }) {
                     Box(Modifier.scale(size)) { GlyphIcon(if (favorite) Glyph.SAVED else Glyph.MARK, size = 18.dp, color = tint) }
                     Text(if (favorite) "取消收藏" else "收藏", Modifier.padding(start = 5.dp))
                 }
-                if (page.file != null) TextButton(onClick = readPage) { Text("阅读本页") }
-            }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                TextButton(onClick = { download(emptyList()) }, enabled = page.details.downloadsAllowed) { Text("下载全部") }
-                TextButton(onClick = { selectionMode = !selectionMode },
-                    enabled = selectionMode || page.details.downloadsAllowed && downloadable.isNotEmpty()) {
-                    Text(if (selectionMode) "结束选择" else "选择章节")
-                }
-                TextButton(onClick = openOriginal) { Text("原网页") }
-                TextButton(onClick = search) { Text("在此目录搜索") }
-            }
-            if (selectionMode) {
-                Button(onClick = { chosen?.let(download) }, enabled = chosen != null) {
-                    Text("下载所选（${chosen?.size ?: 0}）")
+                Box {
+                    TextButton(onClick = { more = true }) {
+                        GlyphIcon(Glyph.MORE, size = 18.dp, color = MaterialTheme.colorScheme.primary)
+                        Text("下载与更多", Modifier.padding(start = 5.dp))
+                    }
+                    DropdownMenu(more, { more = false }) {
+                        DropdownMenuItem(text = { Text("下载全部") }, enabled = page.details.downloadsAllowed,
+                            onClick = { more = false; download(emptyList()) })
+                        DropdownMenuItem(text = { Text(if (selectionMode) "结束选择" else "选择章节") },
+                            enabled = selectionMode || page.details.downloadsAllowed && downloadable.isNotEmpty(),
+                            onClick = { more = false; selectionMode = !selectionMode })
+                        if (page.file != null) DropdownMenuItem(text = { Text("阅读本页") },
+                            onClick = { more = false; readPage() })
+                        DropdownMenuItem(text = { Text("原网页") }, onClick = { more = false; openOriginal() })
+                    }
                 }
             }
             if (progress != null) ArchiveLoadingPanel(progress)
             if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
         }
     }
-    val search: @Composable () -> Unit = {
-        SectionTitle("目录")
+    val directoryFilter: @Composable () -> Unit = {
+        if (selectionMode) TextButton(onClick = { selectionMode = false }) { Text("结束选择") }
+        else SectionTitle("目录", "在此目录搜索", search)
         if (page.chapters.size >= 8) OutlinedTextField(
-            filter, { filter = it }, modifier = Modifier.fillMaxWidth().horizontalControl(), label = { Text("筛选此目录") }, singleLine = true
+            filter, { filter = it }, modifier = Modifier.fillMaxWidth().horizontalControl(), singleLine = true,
+            placeholder = { Text("筛选此目录") },
+            leadingIcon = { GlyphIcon(Glyph.FIND, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            trailingIcon = { if (filter.isNotEmpty()) IconAction(Glyph.CLOSE, "清空筛选") { filter = "" } },
+            shape = RoundedCornerShape(28.dp), colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedContainerColor = MaterialTheme.colorScheme.surface, unfocusedBorderColor = Color.Transparent)
         )
     }
 
     Column(Modifier.fillMaxSize().swipeBack(!selectionMode)) {
-        Toolbar(title, back) {
-            IconAction(Glyph.REFRESH, "内容来源与刷新", enabled = progress == null, action = refresh)
-            IconAction(Glyph.LINK, "分享原文") { shareText(context, page.ref.original, "分享文献") }
+        Toolbar(if (selectionMode) "已选 ${selected.size} 项" else title, if (selectionMode) ({ selectionMode = false }) else back) {
+            if (selectionMode) TextButton(onClick = { chosen?.let(download) }, enabled = chosen != null) {
+                Text("下载所选")
+            } else {
+                IconAction(Glyph.REFRESH, "内容来源与刷新", enabled = progress == null, action = refresh)
+                IconAction(Glyph.LINK, "分享原文") { shareText(context, page.ref.original, "分享文献") }
+            }
         }
         BoxWithConstraints(Modifier.weight(1f)) {
             val wide = maxWidth >= 840.dp
@@ -408,12 +431,12 @@ private fun DirectoryPage(
                 }
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     if (!wide) item("details") { details() }
-                    item("filter") { search() }
+                    item("filter") { directoryFilter() }
                     items(shown, key = { it.ref.key }) { chapter ->
                         Column(if (motion.moves) Modifier.animateItem() else Modifier) {
                             val format = ArchiveMarkup.externalFormat(chapter.ref.path)
                             if (format != null) {
-                                EntryRow(chapter.title, "$format · 在浏览器打开", Glyph.LINK) { openChapter(chapter) }
+                                EntryRow(chapter.title, "$format，在浏览器打开", Glyph.LINK) { openChapter(chapter) }
                             } else if (selectionMode) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Checkbox(checked = chapter.ref.key in selected, onCheckedChange = { checked ->

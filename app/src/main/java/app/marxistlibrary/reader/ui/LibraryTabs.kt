@@ -2,9 +2,10 @@ package app.marxistlibrary.reader.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,6 +36,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -56,17 +58,22 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 // Wrap as a group instead of cutting off the last category on narrow phones.
 @Composable
 internal fun LibraryTabs(labels: List<String>, selected: String, choose: (String) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
         val font = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.fontSize.toDp() }
-        val width = maxOf(52.dp, font * labels.maxOf { it.length } + 6.dp)
-        val columns = if (width * labels.size <= maxWidth) labels.size else (labels.size + 1) / 2
+        val width = maxOf(48.dp, font * labels.maxOf { it.length } + 6.dp)
+        val columns = when {
+            width * labels.size <= maxWidth -> labels.size
+            width * ((labels.size + 1) / 2) <= maxWidth -> (labels.size + 1) / 2
+            else -> (maxWidth / width).toInt().coerceAtLeast(1)
+        }
         val motion = LocalMotion.current
         val position by animateFloatAsState(labels.indexOf(selected).coerceAtLeast(0).toFloat(),
-            tween(if (motion.moves && columns == labels.size) motion.duration(210) else 0))
+            tween(if (motion.moves && columns == labels.size) motion.duration(165) else 0))
         val primary = MaterialTheme.colorScheme.primary
         Column {
             labels.chunked(columns).forEach { row ->
@@ -88,7 +95,7 @@ internal fun LibraryTabs(labels: List<String>, selected: String, choose: (String
                             .heightIn(min = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center) {
                             Text(label, color = color, style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
                             Spacer(Modifier.height(5.dp))
                         }
                     }
@@ -105,7 +112,6 @@ internal class TabNavigation(val pager: PagerState) {
     var crossing by mutableStateOf(false)
         private set
     private var selection: Job? = null
-    private var searchPending = false
     private var preview by mutableStateOf<Float?>(null)
     private var offset by mutableStateOf(Animatable(0f))
     var dragging by mutableStateOf(false)
@@ -130,11 +136,12 @@ internal class TabNavigation(val pager: PagerState) {
         select(target?.roundToInt() ?: pager.settledPage, scope, motion)
     }
 
-    fun select(index: Int, scope: CoroutineScope, motion: Motion) {
-        // Do not reveal Search halfway through a shortcut. The last request wins.
-        searchPending = crossing && index == 1
-        if (searchPending) return
+    fun select(index: Int, scope: CoroutineScope, motion: Motion, onSettled: (() -> Unit)? = null) {
+        // A new request for Search must restore its layout before retargeting the running pager.
+        if (index == 1) crossing = false
+        if (selection == null && preview == null && !pager.isScrollInProgress && pager.settledPage == index) return
         val snap = if (motion.moves && preview != null) Animatable(position - index) else null
+        val travel = tween<Float>(motion.duration(240))
         val prepare = motion.moves && !crossing && !pager.isScrollInProgress &&
             kotlin.math.abs(index - pager.currentPage) == 2
         crossing = crossing || prepare
@@ -144,19 +151,19 @@ internal class TabNavigation(val pager: PagerState) {
             try {
                 coroutineScope {
                     if (snap != null) launch {
-                        snap.animateTo(0f, spring(.86f, Spring.StiffnessMediumLow))
+                        snap.animateTo(0f, travel)
                     }
                     // Allow both cover positions to be measured before timing the first frame.
                     if (prepare) withFrameNanos { }
-                    if (motion.moves) pager.animateScrollToPage(index, animationSpec = tween(motion.duration(285)))
+                    if (motion.moves) pager.animateScrollToPage(index, animationSpec = travel)
                     else pager.scrollToPage(index)
                 }
+                if (pager.settledPage == index) onSettled?.invoke()
             } finally {
                 if (selection === coroutineContext[Job]) {
                     selection = null
                     crossing = false
-                    if (searchPending && !dragging) select(1, scope, motion)
-                    else if (offset === snap) preview = null
+                    if (!dragging && offset === snap) preview = null
                 }
             }
         }
@@ -178,12 +185,22 @@ internal fun LibraryPages(
     val pager = navigation.pager
     val selected = pager.settledPage
     BackHandler(visible && selected != 0) { navigation.select(0, scope, motion) }
-    LaunchedEffect(selected) { if (selected != 1) focus.clearFocus() }
+    var editQuery by remember { mutableStateOf(false) }
+    LaunchedEffect(selected) {
+        if (selected != 1) {
+            editQuery = false
+            focus.clearFocus()
+        }
+    }
     // A timer can fire during vertical scrolling. Only retain Search once it has been
     // opened, so a cold start or a return from the reader never builds the entire shelf.
     var keepSearch by remember { mutableStateOf(selected == 1) }
     LaunchedEffect(selected) { if (selected == 1) keepSearch = true }
     val transition = LocalBookTransition.current
+    // Resolve the shared book once, before either pager endpoint can draw a temporary authorless cover.
+    val history by model.recent.collectAsStateWithLifecycle()
+    val featured = history?.firstOrNull()?.let { rememberResumeInfo(model, it) }
+    val recent = remember(history, featured) { RecentBooks(history, featured) }
     val covers = if (navigation.crossing) {
         val layer = rememberGraphicsLayer()
         remember { TabCovers(layer, selected) }
@@ -206,9 +223,12 @@ internal fun LibraryPages(
                 LocalBookTransition provides transition.takeIf { selected == index && covers == null }
             ) {
                 when (index) {
-                    0 -> CatalogScreen(model, open, { navigation.select(1, scope, motion) }) { settings("") }
-                    1 -> SearchScreen(model, open, { settings("") })
-                    2 -> ShelfScreen(model, open, download, settings, active = visible && selected == 2)
+                    0 -> CatalogScreen(model, recent, open, { navigation.select(1, scope, motion) { editQuery = true } }) { settings("") }
+                    1 -> SearchScreen(model, open, { settings("") },
+                        editQuery = visible && selected == 1 && editQuery, onEditing = { editQuery = false })
+                    2 -> ShelfScreen(model, recent, open, download, settings, active = visible && selected == 2) {
+                        navigation.select(0, scope, motion)
+                    }
                 }
             }
         }
@@ -224,6 +244,18 @@ internal fun highlightedTab(position: Float, crossing: Boolean, dragging: Boolea
     // The indicator travels over Search on a shortcut, but Search never becomes the active page.
     if (crossing && !dragging) return if (position < 1f) 0 else 2
     return position.roundToInt().coerceIn(homeTabs.indices)
+}
+
+internal fun tabEmphasis(index: Int, position: Float, shortcut: Boolean): Float {
+    if (shortcut && index == 1) return 0f
+    val span = if (shortcut) 2f else 1f
+    return (1f - kotlin.math.abs(position - index) / span).coerceIn(0f, 1f)
+}
+
+internal fun tabStretch(position: Float, shortcut: Boolean): Float {
+    val units = position / if (shortcut) 2f else 1f
+    val phase = units - kotlin.math.floor(units)
+    return 4f * phase * (1f - phase)
 }
 
 @Composable
@@ -261,9 +293,11 @@ internal fun LibraryNavigation(navigation: TabNavigation) {
                 val width = size.width / tabs.size
                 val x = width * (indicator + .5f)
                 val center = if (layoutDirection == LayoutDirection.Ltr) x else size.width - x
-                val half = minOf((if (compact) 68.dp else 34.dp).toPx() * lift.value, width * .46f)
+                // Widen in transit and settle exactly on each icon, even when a drag reverses.
+                val extension = if (motion.moves) tabStretch(indicator, navigation.crossing && !navigation.dragging) else 0f
+                val half = minOf(((if (compact) 62.dp else 29.dp) + 10.dp * extension).toPx() * lift.value, width * .46f)
                 val baseline = if (compact) size.height / 2 else 22.dp.toPx()
-                val radius = (baseline - 5.dp.toPx()) * lift.value
+                val radius = (baseline - 7.dp.toPx()) * lift.value
                 drawRoundRect(colors.primaryContainer, Offset(center - half, baseline - radius),
                     Size(half * 2, radius * 2), CornerRadius(radius))
             }) {
@@ -272,18 +306,31 @@ internal fun LibraryNavigation(navigation: TabNavigation) {
                 val source = presses[index]
                 val pressed by source.collectIsPressedAsState()
                 val focused by source.collectIsFocusedAsState()
-                val color = if (active) colors.onPrimaryContainer else if (pressed || focused) colors.primary
-                    else colors.onSurfaceVariant
+                // Read the pager offset during drawing, without recomposing or measuring text on every frame.
+                val idle = colors.onSurfaceVariant
+                val chosen = colors.onPrimaryContainer
+                val touch = colors.primary
+                val tint = ColorProducer {
+                    val fraction = tabEmphasis(index, navigation.position, navigation.crossing && !navigation.dragging)
+                    lerp(if (pressed || focused) touch else idle, chosen, fraction)
+                }
                 val item = Modifier.weight(1f).selectable(active, interactionSource = source,
                     indication = null, role = Role.Tab) {
                     navigation.select(index, scope, motion)
                 }
                 val icon: @Composable () -> Unit = {
-                    Box(Modifier.pressScale(source, .88f)) { GlyphIcon(glyph, color = color) }
+                    Box(Modifier.pressScale(source, .9f).graphicsLayer {
+                        if (motion.moves) {
+                            val amount = tabEmphasis(index, navigation.position, navigation.crossing && !navigation.dragging)
+                            scaleX = .92f + amount * .08f
+                            scaleY = scaleX
+                            translationY = if (compact) 0f else (1f - amount) * 1.dp.toPx()
+                        }
+                    }) { GlyphIcon(glyph, tint = tint) }
                 }
                 val caption: @Composable () -> Unit = {
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = color,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                    BasicText(label, color = tint, style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium))
                 }
                 if (compact) Row(item.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {

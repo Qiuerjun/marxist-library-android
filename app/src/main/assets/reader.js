@@ -346,15 +346,167 @@
         });
     }
 
+    // Some archive pages (liushaoqi/1967/001.htm) put an entire book page in one
+    // anchored cell. Only the title and signature have child anchors. Keep intervening
+    // text and inline emphasis in source order without adding IDs or changing bookmarks.
+    var speechParts = null;
+    function speechIndex() {
+        if (speechParts) return speechParts;
+        var parts = [], run = [];
+        function flush() {
+            if (!run.length) return;
+            var owner = run[0].parentElement;
+            parts.push({owner: owner, nodes: run, anchor: owner.closest('[data-reading-anchor]')});
+            run = [];
+        }
+        function visit(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                if (run.length || /\S/.test(node.data)) run.push(node);
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE ||
+                node.matches('script, style, [hidden], .reader-source-indent, .reader-trail, .reader-edition-tools, .source-credit')) return;
+            var anchored = node.hasAttribute('data-reading-anchor');
+            var boundary = anchored || node.matches('p, div, br, hr, table, td, th, li, pre, blockquote, h1,h2,h3,h4,h5,h6, details, summary, section');
+            if (boundary) flush();
+            if (anchored && !node.querySelector('[data-reading-anchor]')) {
+                parts.push({owner: node, anchor: node});
+                return;
+            }
+            node.childNodes.forEach(visit);
+            if (boundary) flush();
+        }
+        visit(document.body);
+        speechParts = parts;
+        return parts;
+    }
+
+    function speechStart(parts) {
+        var edge = Math.min(readingEdge, document.documentElement.clientHeight / 5);
+        var hit = document.elementFromPoint(viewportWidth() / 2, edge);
+        var anchor = hit && hit.closest('[data-reading-anchor]');
+        var direct = anchor && parts.findIndex(function (part) { return part.owner === anchor && !part.nodes; });
+        if (anchor && direct >= 0) return direct;
+        var range = document.createRange();
+        var first = parts.findIndex(function (part) {
+            var box = part.owner;
+            if (part.nodes) {
+                range.setStartBefore(part.nodes[0]);
+                range.setEndAfter(part.nodes[part.nodes.length - 1]);
+                box = range;
+            }
+            if (!paged) return box.getBoundingClientRect().bottom > edge;
+            return Array.prototype.some.call(box.getClientRects(), function (rect) {
+                return rect.right > 0 && rect.left < viewportWidth() && rect.bottom > 0;
+            });
+        });
+        return first < 0 ? Math.max(0, parts.length - 1) : first;
+    }
+
+    // TTS uses UTF-16 units in normalized text, not the code-point offsets in saved bookmarks.
+    // Build the node map only for the paragraph being spoken.
+    function speechText(block, spans) {
+        var walker = !block.nodes && document.createTreeWalker(block.owner, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        var text = '', space = false, node, i = 0;
+        while ((node = walker ? walker.nextNode() : block.nodes[i++])) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                if (node.tagName === 'BR') space = true;
+                continue;
+            }
+            if (node.parentElement.closest('.reader-source-indent, script, style, [hidden]')) continue;
+            var words = /\S+/g, word, previous = 0;
+            while ((word = words.exec(node.data))) {
+                if (text && (space || word.index > previous)) text += ' ';
+                if (spans) spans.push({node: node, offset: word.index, start: text.length, end: text.length + word[0].length});
+                text += word[0];
+                previous = words.lastIndex;
+                space = false;
+            }
+            if (previous < node.length) space = true;
+        }
+        return text;
+    }
+
+    var speechBlock = null, speechSpans = [], speechCue = null, speechOverlay = null;
+    var nativeHighlight = window.CSS && CSS.highlights && window.Highlight;
+
+    function paintSpeech(follow) {
+        if (nativeHighlight) CSS.highlights.delete('reader-voice');
+        if (speechOverlay) speechOverlay.remove();
+        speechOverlay = null;
+        if (!speechCue) return;
+        var block = speechIndex()[speechCue.block];
+        if (!block) return;
+        if (block !== speechBlock) {
+            speechBlock = block;
+            speechSpans = [];
+            speechText(block, speechSpans);
+        }
+        var start = speechCue.start, end = speechCue.end;
+        var first = speechSpans.findIndex(function (part) { return part.end > start; });
+        if (first < 0 || speechSpans[first].start >= end) return;
+        var left = speechSpans[first], right = left;
+        for (var i = first + 1; i < speechSpans.length && speechSpans[i].start < end; i++) right = speechSpans[i];
+        var range = document.createRange();
+        range.setStart(left.node, left.offset + Math.max(0, start - left.start));
+        range.setEnd(right.node, right.offset + Math.min(end, right.end) - right.start);
+        var rects = range.getClientRects();
+        if (!rects.length) return;
+        if (nativeHighlight) {
+            CSS.highlights.set('reader-voice', new Highlight(range));
+        } else {
+            // Older WebViews: draw above the page without splitting text, bookmarks or links.
+            speechOverlay = document.createElement('div');
+            speechOverlay.setAttribute('aria-hidden', 'true');
+            speechOverlay.className = 'reader-voice-overlay';
+            Array.prototype.forEach.call(rects, function (rect) {
+                if (!rect.width || !rect.height) return;
+                var line = document.createElement('span');
+                line.style.cssText = 'left:' + (scrollX + rect.left) + 'px;top:' + (scrollY + rect.top) +
+                    'px;width:' + rect.width + 'px;height:' + rect.height + 'px';
+                speechOverlay.appendChild(line);
+            });
+            document.documentElement.appendChild(speechOverlay);
+        }
+        if (!follow || noteReturn || plainTouch || !window.getSelection().isCollapsed) return;
+        var head = rects[0], tail = rects[rects.length - 1];
+        if (paged) {
+            if (head.left < 0 || head.left >= viewportWidth()) showRect(head);
+        } else {
+            var height = document.documentElement.clientHeight;
+            var bottom = tail.bottom - head.top < height * .7 ? tail.bottom : head.bottom;
+            if (head.top < 0 || bottom > height - 6) {
+                window.scrollBy({top: head.top - height * .22, behavior: animateTurns() ? 'smooth' : 'auto'});
+            }
+        }
+    }
+
+    function speaking(block, start, end) {
+        speechCue = block === null ? null : {block: block, start: start, end: end};
+        if (!speechCue) {
+            speechBlock = null;
+            speechSpans = [];
+        }
+        paintSpeech(true);
+    }
+
+    window.addEventListener('resize', function () {
+        if (speechOverlay) paintSpeech(false);
+    });
+
     function spokenParagraphs(cursor) {
         var chunks = [];
-        var start = cursor ? cursor.block : Math.max(0, blocks.indexOf(currentBlock()));
-        var end = Math.min(start + 300, blocks.length);
+        var parts = speechIndex();
+        var start = cursor ? cursor.block : speechStart(parts);
+        var end = Math.min(start + 300, parts.length);
         for (var index = start; index < end; index++) {
-            var block = blocks[index];
-            if (block.querySelector('[data-reading-anchor]')) continue;
-            var text = normalized(block.innerText || block.textContent);
-            if (text.length < 2) continue;
+            var block = parts[index];
+            if (block.owner.closest('details:not([open])') && !block.owner.closest('summary')) continue;
+            var text = speechText(block);
+            if (!text) continue;
+            if (/^(中文)?马克思主义文库\s*(?:-+>|→|»|›|>)/.test(text) ||
+                /^(?:(?:目录|目次|[上下]一?[页篇章])[\s|｜<>←→]*)+$/.test(text) &&
+                (block.owner.closest('a[href]') || block.owner.querySelector('a[href]'))) continue;
             var offset = cursor && index === start ? cursor.offset : 0;
             while (offset < text.length) {
                 if (chunks.length >= 60) return {chunks: chunks, next: {block: index, offset: offset}};
@@ -364,11 +516,11 @@
                     if (punctuation >= offset + 499) cut = punctuation + 1;
                     else if (/[\uD800-\uDBFF]/.test(text.charAt(cut - 1))) cut--;
                 }
-                chunks.push({text: text.slice(offset, cut), anchor: block.id});
+                chunks.push({text: text.slice(offset, cut), anchor: block.anchor ? block.anchor.id : '', block: index, offset: offset});
                 offset = cut;
             }
         }
-        return {chunks: chunks, next: end < blocks.length ? {block: end, offset: 0} : null};
+        return {chunks: chunks, next: end < parts.length ? {block: end, offset: 0} : null};
     }
 
     function retryImage(image) {
@@ -502,7 +654,15 @@
             return scrollToAnchor(location);
         },
         selection: selection,
-        marks: restoreMarks,
+        marks: function (marks) {
+            restoreMarks(marks);
+            speechParts = null;
+            if (speechCue) {
+                speechBlock = null;
+                paintSpeech(false);
+            }
+        },
+        speaking: speaking,
         speech: spokenParagraphs,
         reloadImages: function () {
             // The first WebView request can finish before the script observes its failure.
@@ -540,6 +700,7 @@
                 noteReturn.width = 0;
                 jumpToFootnote(noteReturn.index);
             } else if (place) scrollToAnchor(place);
+            if (reflow && speechOverlay) paintSpeech(false);
         },
         previewFootnote: function (index) { return notes && notes.preview(index); },
         jumpToFootnote: jumpToFootnote,

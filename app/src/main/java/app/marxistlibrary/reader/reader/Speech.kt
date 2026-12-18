@@ -21,9 +21,34 @@ data class SpeechState(
     val problem: String = ""
 )
 
-// Keep the current paragraph when the user pauses. Android owns voice synthesis.
+// Engines without timing markers get one natural sentence per utterance. Keep punctuation
+// with the sentence, and never cut between the two UTF-16 units of a supplementary character.
+internal fun speechSentenceEnd(text: String, start: Int): Int {
+    val limit = minOf(text.length, start + 120)
+    var end = start
+    var clause = start
+    while (end < limit) {
+        val c = text[end++]
+        if (c in "。！？!?；;" || (c == '.' && text.getOrNull(end)?.isWhitespace() == true)) {
+            while (end < text.length && text[end] in "。！？!?…”’」』）】 ") end++
+            return end
+        }
+        if (c in "，,、：: ") clause = end
+    }
+    if (end == text.length) return end
+    if (clause > start + 40) return clause
+    return if (text[end - 1].isHighSurrogate()) end - 1 else end
+}
+
+internal fun SpokenText.cue(from: Int, to: Int): SpeechCue? {
+    if (from < 0 || to <= from || to > text.length) return null
+    val start = if (from > 0 && text[from].isLowSurrogate()) from - 1 else from
+    val end = if (text.getOrNull(to)?.isLowSurrogate() == true) to + 1 else to
+    return SpeechCue(block, offset + start, offset + end)
+}
+
 class Speech(
-    context: Context, private val onAnchor: (String) -> Unit,
+    context: Context, private val onCue: (SpeechCue?) -> Unit,
     private val load: (SpeechCursor?, (SpeechBatch?) -> Unit) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -33,7 +58,11 @@ class Speech(
     private var paragraphs = emptyList<SpokenText>()
     private var index = 0
     private var nextBatch: SpeechCursor? = null
-    private var lastAnchor = ""
+    private var hasRangeTiming = false
+    private var rangeReceived = false
+    private var utteranceStart = 0
+    private var utteranceEnd = 0
+    private var resumeAt = 0
     var state by mutableStateOf(SpeechState())
         private set
     private val engine: TextToSpeech = TextToSpeech(context.applicationContext) { result ->
@@ -53,7 +82,12 @@ class Speech(
         if (offline != null) engine.voice = offline
         state = state.copy(ready = true, localVoice = engine.voice?.isNetworkConnectionRequired == false)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String) = Unit
+            override fun onStart(utteranceId: String) = highlight(utteranceId)
+            override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) =
+                highlight(utteranceId, start, end)
+            override fun onStop(utteranceId: String, interrupted: Boolean) {
+                main.post { if (active(utteranceId)) pause() }
+            }
             override fun onDone(utteranceId: String) = advance(utteranceId, false)
             @Deprecated("Android may invoke either error callback")
             override fun onError(utteranceId: String) = advance(utteranceId, true)
@@ -61,12 +95,31 @@ class Speech(
         })
     }
 
+    private fun active(id: String) = !closed && state.playing && !state.loading && id == sequence.toString()
+
+    private fun highlight(id: String, start: Int? = null, end: Int? = null) {
+        main.post {
+            if (!active(id)) return@post
+            val current = paragraphs[index]
+            if (start == null || end == null) {
+                // A delayed onStart must not move an already advancing engine back to the start.
+                if (!rangeReceived && !hasRangeTiming) onCue(current.cue(utteranceStart, utteranceEnd))
+            } else if (start >= 0 && start < end && end <= utteranceEnd - utteranceStart) {
+                val cue = current.cue(utteranceStart + start, utteranceStart + end) ?: return@post
+                hasRangeTiming = true
+                rangeReceived = true
+                resumeAt = cue.start - current.offset
+                onCue(cue)
+            }
+        }
+    }
+
     fun start() {
         if (!state.ready || state.loading || state.playing) return
         paragraphs = emptyList()
         index = 0
         nextBatch = null
-        lastAnchor = ""
+        resumeAt = 0
         state = state.copy(spoken = 0, problem = "")
         loadBatch(null, play = true)
     }
@@ -78,13 +131,15 @@ class Speech(
     }
 
     fun resume() {
-        if (state.ready && !state.loading) playCurrent()
+        if (state.ready && !state.loading && !state.playing) playCurrent()
     }
 
     fun skip() {
         if (!state.canSkip) return
         val playing = state.playing
         pause()
+        onCue(null)
+        resumeAt = 0
         index++
         if (playing) playCurrent()
         else if (index >= paragraphs.size) loadBatch(nextBatch, play = false)
@@ -96,13 +151,24 @@ class Speech(
         if (state.ready) engine.setSpeechRate(rate)
     }
 
+    fun stop() {
+        pause()
+        paragraphs = emptyList()
+        nextBatch = null
+        index = 0
+        resumeAt = 0
+        state = state.copy(spoken = 0, canContinue = false, canSkip = false, problem = "")
+        onCue(null)
+    }
+
     fun close() {
         closed = true
-        pause()
+        stop()
         engine.shutdown()
     }
 
     private fun updatePlayback(playing: Boolean, loading: Boolean = false) {
+        if (!playing && index >= paragraphs.size) onCue(null)
         state = state.copy(playing = playing, loading = loading,
             canContinue = index < paragraphs.size || nextBatch != null,
             canSkip = !loading && (index + 1 < paragraphs.size || nextBatch != null))
@@ -143,25 +209,31 @@ class Speech(
         engine.setSpeechRate(rate)
         updatePlayback(playing = true)
         state = state.copy(problem = "")
-        if (next.anchor != lastAnchor) {
-            lastAnchor = next.anchor
-            onAnchor(next.anchor)
-        }
-        if (engine.speak(next.text, TextToSpeech.QUEUE_FLUSH, null, token) == TextToSpeech.ERROR) {
-            state = state.copy(playing = false, problem = "系统语音暂时无法朗读")
-        }
+        rangeReceived = false
+        utteranceStart = resumeAt
+        utteranceEnd = if (hasRangeTiming) next.text.length else speechSentenceEnd(next.text, utteranceStart)
+        val text = next.text.substring(utteranceStart, utteranceEnd)
+        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, token) == TextToSpeech.ERROR) fail()
+    }
+
+    private fun fail() {
+        onCue(null)
+        state = state.copy(playing = false, problem = "系统语音暂时无法朗读")
     }
 
     private fun advance(id: String, error: Boolean) {
         main.post {
-            if (closed || !state.playing || id != sequence.toString()) return@post
-            if (error) {
-                state = state.copy(playing = false, problem = "系统语音暂时无法朗读")
+            if (!active(id)) return@post
+            if (error) return@post fail()
+            hasRangeTiming = rangeReceived
+            if (utteranceEnd < paragraphs[index].text.length) {
+                resumeAt = utteranceEnd
             } else {
+                resumeAt = 0
                 index++
                 state = state.copy(spoken = state.spoken + 1)
-                playCurrent()
             }
+            playCurrent()
         }
     }
 }
