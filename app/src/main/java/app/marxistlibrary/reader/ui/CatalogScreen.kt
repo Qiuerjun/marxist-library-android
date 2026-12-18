@@ -8,6 +8,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import app.marxistlibrary.reader.catalog.isSiteInformation
+import app.marxistlibrary.reader.catalog.isNavigationLabel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -263,9 +264,10 @@ internal fun AuthorMedallion(path: String, title: String, size: Dp = 38.dp, shar
         "/chinese/rosa-luxemburg/index.htm" -> R.drawable.portrait_luxemburg
         else -> null
     }
-    val modifier = Modifier.size(size).then(if (shared) Modifier.sharedPortrait(path) else Modifier).clip(CircleShape)
+    // Only the illustrated portraits need a shared layer. Initials scroll with their row.
+    val modifier = Modifier.size(size).then(if (shared && portrait != null) Modifier.sharedPortrait(path) else Modifier)
     if (portrait != null) {
-        Image(painterResource(portrait), null, modifier,
+        Image(painterResource(portrait), null, modifier.clip(CircleShape),
             contentScale = ContentScale.Crop)
     } else Surface(modifier, shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -333,7 +335,8 @@ private fun Featured(
 @Composable
 internal fun rememberResumeInfo(model: LibraryModel, position: ReadingPosition): ResumeInfo =
     key(position.edition, position.path) {
-        val resolved by produceState(resumeInfo(position, null, null), position) {
+        val fallback = remember(position) { resumeInfo(position, null, null) }
+        val resolved by produceState(fallback, position) {
             val entry = model.archive.entry(position.path)
             val parent = model.archive.bookParent(position.path, position.edition)
             value = resumeInfo(position, entry, parent)
@@ -351,14 +354,17 @@ private val titleNote = Regex("""(?:\s*\[\d+])+$""")
 
 internal fun resumeInfo(position: ReadingPosition, entry: CatalogEntry?, parent: CatalogEntry?): ResumeInfo {
     // Direct links may only carry a chapter path. Never substitute an author or a topic for the book.
-    val book = parent?.takeIf { it.title.isNotBlank() && it.category !in listOf("作者", "专题", "词典", "全集") &&
+    // A chapter's footer may have supplied only the link label “目录” for its parent.
+    val book = parent?.takeIf { it.title.isNotBlank() && it.title.trim() != "目录" && !it.title.isNavigationLabel() &&
+        it.category !in listOf("作者", "专题", "词典", "全集") &&
         (it.path == position.edition || it.category == "推荐" || it.category == "作品") }
     val title = book?.title ?: position.title
     val author = entry?.author.orEmpty().ifBlank { book?.author.orEmpty() }
     val chapter = book != null && position.title != title
     val byline = author.takeUnless { it == title }.orEmpty()
     val context = (if (chapter) position.title else position.quote.take(50))
-        .takeUnless { it == title || it == byline || (!chapter && it.trim().replace(titleNote, "") == title) }.orEmpty()
+        .takeUnless { it == title || it == byline || (!chapter && (it.trim().replace(titleNote, "") == title ||
+            it.startsWith("中文马克思主义文库 ->"))) }.orEmpty()
     return ResumeInfo(title, byline, context, book?.path ?: position.path, chapter)
 }
 

@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -82,6 +83,47 @@ enum class Glyph {
     BOOK, SHELF, FIND, SETTINGS, BACK, NEXT, DOWNLOAD, MARK, MORE, TOC, TYPE, NOTES, REFRESH, LINK, SPEAK, CLOSE,
     CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED, SORT
 }
+
+// The two tab outlines are recoloured on every drag frame. Keep their paths in
+// 24-unit coordinates so all sizes can share the same geometry.
+private val bookOutline by lazy {
+    Path().apply {
+        moveTo(12f, 6f)
+        lineTo(7f, 3f)
+        lineTo(3f, 4f)
+        lineTo(3f, 18f)
+        lineTo(7f, 17f)
+        lineTo(12f, 20f)
+        lineTo(17f, 17f)
+        lineTo(21f, 18f)
+        lineTo(21f, 4f)
+        lineTo(17f, 3f)
+        lineTo(12f, 6f)
+        lineTo(12f, 20f)
+        moveTo(6f, 8f)
+        lineTo(9f, 9f)
+        moveTo(15f, 9f)
+        lineTo(18f, 8f)
+    }
+}
+private val shelfOutline by lazy {
+    Path().apply {
+        moveTo(3f, 18f)
+        lineTo(3f, 4f)
+        lineTo(8f, 4f)
+        lineTo(8f, 18f)
+        lineTo(8f, 7f)
+        lineTo(13f, 7f)
+        lineTo(13f, 18f)
+        moveTo(16f, 18f)
+        lineTo(14f, 4f)
+        lineTo(18f, 3f)
+        lineTo(22f, 17f)
+        moveTo(2f, 20f)
+        lineTo(22f, 20f)
+    }
+}
+private val tabStroke = Stroke(1.65f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
 @Composable
 fun GlyphIcon(
@@ -128,13 +170,8 @@ fun GlyphIcon(
                     outline(x to y, x + 7 to y, x + 7 to y + 7, x to y + 7, x to y)
                 }
             }
-            Glyph.BOOK -> {
-                outline(12 to 6, 7 to 3, 3 to 4, 3 to 18, 7 to 17, 12 to 20, 17 to 17, 21 to 18, 21 to 4, 17 to 3, 12 to 6, 12 to 20)
-                line(6, 8, 9, 9); line(15, 9, 18, 8)
-            }
-            Glyph.SHELF -> {
-                outline(3 to 18, 3 to 4, 8 to 4, 8 to 18, 8 to 7, 13 to 7, 13 to 18)
-                outline(16 to 18, 14 to 4, 18 to 3, 22 to 17); line(2, 20, 22, 20)
+            Glyph.BOOK, Glyph.SHELF -> scale(unit, pivot = Offset.Zero) {
+                drawPath(if (glyph == Glyph.BOOK) bookOutline else shelfOutline, ink, style = tabStroke)
             }
             Glyph.FIND -> {
                 drawCircle(ink, 6.5f * unit, Offset(10 * unit, 10 * unit), style = Stroke(stroke))

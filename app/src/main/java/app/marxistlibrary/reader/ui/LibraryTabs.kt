@@ -186,16 +186,16 @@ internal fun LibraryPages(
     val selected = pager.settledPage
     BackHandler(visible && selected != 0) { navigation.select(0, scope, motion) }
     var editQuery by remember { mutableStateOf(false) }
+    // Keep only pages the reader has reached. A timer or always preloading both neighbours
+    // would put the search field and shelf queries on the home screen's first frame.
+    var visited by remember(pager) { mutableStateOf(setOf(selected)) }
     LaunchedEffect(selected) {
+        if (selected !in visited) visited = visited + selected
         if (selected != 1) {
             editQuery = false
             focus.clearFocus()
         }
     }
-    // A timer can fire during vertical scrolling. Only retain Search once it has been
-    // opened, so a cold start or a return from the reader never builds the entire shelf.
-    var keepSearch by remember { mutableStateOf(selected == 1) }
-    LaunchedEffect(selected) { if (selected == 1) keepSearch = true }
     val transition = LocalBookTransition.current
     // Resolve the shared book once, before either pager endpoint can draw a temporary authorless cover.
     val history by model.recent.collectAsStateWithLifecycle()
@@ -210,13 +210,23 @@ internal fun LibraryPages(
         userScrollEnabled = covers == null,
         flingBehavior = if (motion.moves) PagerDefaults.flingBehavior(pager)
             else PagerDefaults.flingBehavior(pager, snapAnimationSpec = tween(motion.duration(100))),
-        beyondViewportPageCount = when {
-            covers != null -> 2
-            keepSearch -> 1
-            else -> 0
-        }
+        beyondViewportPageCount = if (covers != null || visited.size > 1 || selected !in visited) homeTabs.lastIndex else 0
     ) { index ->
-        if (covers != null && index == 1 && !keepSearch) return@HorizontalPager
+        if (index !in visited && index != selected) {
+            // A shortcut needs both endpoints, never the unvisited page in the middle.
+            // On an ordinary swipe, compose the incoming page as it enters the viewport.
+            if (covers != null) {
+                if (index == 1) return@HorizontalPager
+            } else {
+                val incoming by remember(pager, index) {
+                    derivedStateOf {
+                        pager.targetPage == index ||
+                            kotlin.math.abs(pager.currentPage + pager.currentPageOffsetFraction - index) < 1f
+                    }
+                }
+                if (!incoming) return@HorizontalPager
+            }
+        }
         Box(Modifier.fillMaxSize().tabPage(index, covers, pager)) {
             CompositionLocalProvider(
                 LocalTabPage provides covers?.pages?.get(index),
@@ -312,17 +322,24 @@ internal fun LibraryNavigation(navigation: TabNavigation) {
                 val touch = colors.primary
                 val tint = ColorProducer {
                     val fraction = tabEmphasis(index, navigation.position, navigation.crossing && !navigation.dragging)
-                    lerp(if (pressed || focused) touch else idle, chosen, fraction)
+                    val base = if (pressed || focused) touch else idle
+                    when (fraction) {
+                        0f -> base
+                        1f -> chosen
+                        else -> lerp(base, chosen, fraction)
+                    }
                 }
                 val item = Modifier.weight(1f).selectable(active, interactionSource = source,
                     indication = null, role = Role.Tab) {
                     navigation.select(index, scope, motion)
                 }
                 val icon: @Composable () -> Unit = {
-                    Box(Modifier.pressScale(source, .9f).graphicsLayer {
+                    val press by animateFloatAsState(if (pressed && motion.moves) .9f else 1f,
+                        tween(if (pressed) 70 else 125))
+                    Box(Modifier.graphicsLayer {
                         if (motion.moves) {
                             val amount = tabEmphasis(index, navigation.position, navigation.crossing && !navigation.dragging)
-                            scaleX = .92f + amount * .08f
+                            scaleX = (.92f + amount * .08f) * press
                             scaleY = scaleX
                             translationY = if (compact) 0f else (1f - amount) * 1.dp.toPx()
                         }

@@ -71,6 +71,18 @@ class ResumeInfoTest {
     }
 
     @Test
+    fun footerLinkIsNotShownAsTheNameOfTheBook() {
+        val direct = position.copy(title = "001 出版说明", edition = book.path, quote = "中文马克思主义文库 -> 刘少奇")
+        for (label in listOf("目录", "返回目录", "下一页")) {
+            val info = resumeInfo(direct, null, book.copy(title = label))
+            assertEquals(direct.title, info.title)
+            assertEquals("", info.context)
+            assertEquals(direct.path, info.coverPath)
+            assertEquals(false, info.chapter)
+        }
+    }
+
+    @Test
     fun syncedSiteInformationStaysOutOfAuthorCards() {
         val first = book.copy(title = "列宁", category = "作者", rank = 1)
         val second = chapter.copy(title = "罗莎·卢森堡", category = "作者", rank = 2)

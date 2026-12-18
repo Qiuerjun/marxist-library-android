@@ -160,6 +160,11 @@ fun SearchScreen(
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
+    val suggestions = !active && !body
+    val recent = if (suggestions) model.recent.collectAsStateWithLifecycle().value.orEmpty() else emptyList()
+    val featured = remember(model) {
+        model.archive.seedEntries().asSequence().filter { it.category == "推荐" }.take(4).toList()
+    }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).swipeBack(back != null)) {
         // Leave room for the first match above the keyboard. Keep the directory's back button.
         if (typing && back == null) Spacer(Modifier.statusBarsPadding())
@@ -209,7 +214,24 @@ fun SearchScreen(
             when {
                 needsTerm -> item { MessagePanel("请输入至少两个连续汉字或一个完整单词", "单个汉字可在阅读器内查找") }
                 !active && body -> item { MessagePanel("搜索离线正文", "输入至少两个连续汉字或一个完整单词") }
-                !active -> item { SearchSuggestions(model, open) { query = it } }
+                !active -> {
+                    // Keep suggestions in separate lazy rows. Resolving books below the
+                    // fold can otherwise delay the first frame of a swipe into Search.
+                    item("history") { SearchHistory(model) { query = it } }
+                    item("authors") { SuggestedAuthors(model) { query = it } }
+                    if (recent.isNotEmpty()) {
+                        item("recent") { SectionTitle("最近阅读") }
+                        items(recent.take(3), key = { "recent-" + it.edition }) { position ->
+                            val info = rememberResumeInfo(model, position)
+                            EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) }
+                        }
+                    } else {
+                        item("featured") { SectionTitle("经典文献") }
+                        items(featured, key = { "featured-" + it.key }) { entry ->
+                            EntryRow(entry.title, entry.author) { open(entry.route()) }
+                        }
+                    }
+                }
                 working -> item {
                     LoadingPanel(if (body) "正在搜索离线正文" else "正在搜索文库目录")
                     repeat(3) {
@@ -281,11 +303,7 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit, search: (String) -> Unit) {
-    val recent = model.recent.collectAsStateWithLifecycle().value.orEmpty()
-    val seeds = remember(model) { model.archive.seedEntries() }
-    val authors = remember(seeds) { seeds.asSequence().filter { it.category == "作者" }.take(6).toList() }
-    val featured = remember(seeds) { seeds.asSequence().filter { it.category == "推荐" }.take(4).toList() }
+private fun SearchHistory(model: LibraryModel, search: (String) -> Unit) {
     val history by model.settings.searchHistory.collectAsStateWithLifecycle(initialValue = false to emptyList())
     if (history.first && history.second.isNotEmpty()) {
         SectionTitle("最近搜索", "清空") { model.action { model.settings.clearSearches() } }
@@ -294,6 +312,13 @@ private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit
                 AssistChip(onClick = { search(term) }, label = { Text(term.take(18)) })
             }
         }
+    }
+}
+
+@Composable
+private fun SuggestedAuthors(model: LibraryModel, search: (String) -> Unit) {
+    val authors = remember(model) {
+        model.archive.seedEntries().asSequence().filter { it.category == "作者" }.take(6).toList()
     }
     SectionTitle("常用作者")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -318,18 +343,6 @@ private fun SearchSuggestions(model: LibraryModel, open: (DocumentRoute) -> Unit
         }
     }
     Spacer(Modifier.height(10.dp))
-    if (recent.isNotEmpty()) {
-        SectionTitle("最近阅读")
-        recent.take(3).forEach { position ->
-            val info = rememberResumeInfo(model, position)
-            EntryRow(info.title, info.detail, Glyph.CLOCK) { open(DocumentRoute.from(position)) }
-        }
-    } else {
-        SectionTitle("经典文献")
-        featured.forEach { entry ->
-            EntryRow(entry.title, entry.author) { open(entry.route()) }
-        }
-    }
 }
 
 @Composable

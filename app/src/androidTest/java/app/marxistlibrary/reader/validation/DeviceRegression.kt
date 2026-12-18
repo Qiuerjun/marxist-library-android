@@ -553,6 +553,16 @@ class DeviceRegression : Instrumentation() {
             tap(awaitControl("进度从高到低", text = true))
             awaitControl("排序，当前进度从高到低")
             check(firstAppearsBefore(settledResult("本章已读完"), awaitControl("本篇 35%", true)))
+            // Repeated shortcuts must keep the shelf selection and the same visible rows.
+            val row = settledResult("本篇 35%")
+            repeat(2) {
+                swipe(window.width * 5 / 6, bar, window.width / 6, bar)
+                settledResult("浏览文库")
+                swipe(window.width / 6, bar, window.width * 5 / 6, bar)
+                awaitControl("排序，当前进度从高到低")
+                val restored = settledResult("本篇 35%")
+                check(kotlin.math.abs(restored.top - row.top) < 5) { "Shelf row moved: $row to $restored" }
+            }
         } finally {
             runOnMainSync { activity?.finish() }
             waitForIdleSync()

@@ -71,6 +71,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +122,7 @@ import app.marxistlibrary.reader.ui.TypographyOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -299,14 +302,20 @@ fun TextReader(
     var leaving by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
     var returning by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
     var speaker by remember(route, page.digest, anchorPrefix) { mutableStateOf<Speech?>(null) }
-    val activeSection = contents.indexOfFirst { it.id == location?.section }
-    val activeChapter = if (anchorPrefix.isEmpty()) {
-        siblings.indexOfFirst { it.ref.key == route.ref.key }.takeIf { it >= 0 }
-            ?: siblings.indexOfFirst { it.ref.path == route.path }
-    } else {
-        val exact = anchorPrefix + location?.section.orEmpty()
-        siblings.indexOfFirst { it.ref.anchor == exact }.takeIf { it >= 0 }
-            ?: siblings.indexOfFirst { it.ref.anchor.startsWith(anchorPrefix) }
+    // WebView reports a new character offset while scrolling. Only the section and
+    // visible progress belong to the UI. The exact anchor is saved independently.
+    val section by remember(route, page.digest, anchorPrefix) { derivedStateOf { location?.section } }
+    val activeSection = remember(contents, section) { contents.indexOfFirst { it.id == section } }
+    val activeChapter = remember(siblings, route, anchorPrefix, section) {
+        if (anchorPrefix.isEmpty()) {
+            val key = route.ref.key
+            siblings.indexOfFirst { it.ref.key == key }.takeIf { it >= 0 }
+                ?: siblings.indexOfFirst { it.ref.path == route.path }
+        } else {
+            val exact = anchorPrefix + section.orEmpty()
+            siblings.indexOfFirst { it.ref.anchor == exact }.takeIf { it >= 0 }
+                ?: siblings.indexOfFirst { it.ref.anchor.startsWith(anchorPrefix) }
+        }
     }
     val visibleHeadings = if (showSectionContents) contents else emptyList()
     val visibleSection = if (showSectionContents) activeSection else -1
@@ -403,10 +412,10 @@ fun TextReader(
     LaunchedEffect(browser, colors, preferences, fontScale) { browser?.appearance(colors, preferences, fontScale) }
     LaunchedEffect(browser, localMarks) { browser?.updateMarks(localMarks) }
     LaunchedEffect(browser, reloadImages) { if (reloadImages) browser?.retryImages() }
-    val settledAnchor = location?.anchor
-    LaunchedEffect(route, page.digest, anchorPrefix, settledAnchor, location?.progress, returning) {
-        if (settledAnchor != null && !returning) {
-            val position = record(settledAnchor)
+    LaunchedEffect(route, page.digest, anchorPrefix, returning) {
+        if (!returning) snapshotFlow { location }.collectLatest { place ->
+            if (place == null) return@collectLatest
+            val position = record(place.anchor, progress = place.progress)
             delay(450)
             model.library.save(position)
         }
@@ -549,7 +558,8 @@ fun TextReader(
                 }
             }
         }
-        val readingLocation = location
+        val progress by remember(route, page.digest, anchorPrefix) { derivedStateOf { location?.progress } }
+        val atFootnote by remember(route, page.digest, anchorPrefix) { derivedStateOf { location?.atFootnote == true } }
         if (immersive && preferences.showStatus) {
             val status by produceState("", context) {
                 val clock = DateFormat.getTimeFormat(context)
@@ -563,10 +573,10 @@ fun TextReader(
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(status, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .74f))
-                readingLocation?.let { Text("${it.progress}%", style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .74f)) }
+                progress?.let { Text("$it%", style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = .74f)) }
             }
         }
-        if (readingLocation?.atFootnote == true) {
+        if (atFootnote) {
             TextButton(onClick = { browser?.returnFromFootnote() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
                 Text("返回注号")
             }
@@ -580,14 +590,14 @@ fun TextReader(
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(currentLabel, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    readingLocation?.let {
-                        LinearProgressIndicator(progress = { it.progress / 100f },
+                    progress?.let {
+                        LinearProgressIndicator(progress = { it / 100f },
                             modifier = Modifier.fillMaxWidth(.32f).height(3.dp),
                             trackColor = MaterialTheme.colorScheme.outlineVariant, gapSize = 0.dp, drawStopIndicator = {})
-                        Text("${it.progress}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("$it%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                } else if (readingLocation != null) {
-                    LinearProgressIndicator(progress = { readingLocation.progress / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp),
+                } else progress?.let {
+                    LinearProgressIndicator(progress = { it / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp),
                         trackColor = MaterialTheme.colorScheme.outlineVariant, gapSize = 0.dp, drawStopIndicator = {})
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
