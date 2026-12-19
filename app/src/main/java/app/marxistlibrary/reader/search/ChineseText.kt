@@ -37,14 +37,17 @@ class ChineseText(private val variants: Map<Int, String>) {
 
     companion object {
         fun fromLines(lines: Sequence<String>): ChineseText {
-            val variants = lines.mapNotNull { line ->
-                val columns = line.split('\t', limit = 2)
-                if (columns.size != 2 || columns.first().codePointCount(0, columns.first().length) != 1) {
-                    return@mapNotNull null
-                }
-                val simplified = columns.last().substringBefore(' ')
-                columns.first().codePointAt(0) to simplified
-            }.toMap()
+            // The bundled dictionary is loaded on every process start. Avoid allocating a
+            // list, a key substring and a pair for each mapping, including supplementary Han.
+            val variants = HashMap<Int, String>()
+            for (line in lines) {
+                if (line.isEmpty()) continue
+                val point = line.codePointAt(0)
+                val tab = Character.charCount(point)
+                if (line.getOrNull(tab) != '\t') continue
+                val end = line.indexOf(' ', tab + 1)
+                variants[point] = line.substring(tab + 1, if (end < 0) line.length else end)
+            }
             return ChineseText(variants)
         }
     }

@@ -2,6 +2,13 @@ package app.marxistlibrary.reader
 
 import app.marxistlibrary.reader.ui.browseEntries
 import app.marxistlibrary.reader.ui.resumeInfo
+import app.marxistlibrary.reader.ui.readerRoute
+import app.marxistlibrary.reader.ui.shelfRoute
+import app.marxistlibrary.reader.catalog.Chapter
+import app.marxistlibrary.reader.catalog.OpenPage
+import app.marxistlibrary.reader.catalog.PageDetails
+import app.marxistlibrary.reader.catalog.PageFormat
+import app.marxistlibrary.reader.sources.ArchiveRef
 import app.marxistlibrary.reader.ui.shelfProgress
 import app.marxistlibrary.reader.ui.searchExcerpt
 import androidx.compose.ui.unit.dp
@@ -68,6 +75,34 @@ class ResumeInfoTest {
         assertEquals("列宁\n第一版序言", info.detail)
         assertEquals(book.path, info.coverPath)
         assertEquals("chapter", DocumentRoute.from(position).path)
+        val directory = position.shelfRoute(book.path, info)
+        assertEquals(book.path, directory.path)
+        assertEquals(book.path, directory.edition)
+        assertEquals(position.edition, directory.resumeEdition)
+        assertEquals("", directory.anchor)
+    }
+
+    @Test
+    fun shelfSeparatesTheBookFromItsExactReadingPosition() {
+        val saved = position.copy(edition = book.path, offset = 9, digest = "version")
+        val info = resumeInfo(saved, chapter, book)
+        assertEquals(DocumentRoute(book.path, title = book.title), saved.shelfRoute(book.path, info))
+        val page = OpenPage(ArchiveRef(book.path), book.title, PageFormat.DIRECTORY,
+            PageDetails(chapters = listOf(Chapter(ArchiveRef(chapter.path), chapter.title))))
+        assertEquals(DocumentRoute.from(saved).copy(parent = book.path), saved.readerRoute(page, emptyList()))
+        assertEquals("", saved.copy(path = "nested").readerRoute(page, emptyList()).parent)
+        val samePage = saved.copy(path = book.path)
+        assertEquals(DocumentRoute.from(samePage).copy(textOnly = true), samePage.readerRoute(page, emptyList()))
+    }
+
+    @Test
+    fun attachmentsAndMissingDirectoriesResumeDirectly() {
+        val info = resumeInfo(position, chapter, book)
+        assertEquals(DocumentRoute.from(position), position.shelfRoute(null, info))
+        for (file in listOf(position.copy(anchor = "epub:2:p1"), position.copy(anchor = "pdf:7"),
+                position.copy(path = "sample.pdf"), position.copy(path = "sample.epub"))) {
+            assertEquals(DocumentRoute.from(file), file.shelfRoute(book.path, info))
+        }
     }
 
     @Test

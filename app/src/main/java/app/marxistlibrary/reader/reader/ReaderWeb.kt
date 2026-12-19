@@ -17,6 +17,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.graphics.toColorInt
 import androidx.core.text.htmlEncode
 import androidx.webkit.WebViewAssetLoader
 import app.marxistlibrary.reader.Bookmark
@@ -27,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.io.SequenceInputStream
 
 data class TextAnchor(val id: String = "", val quote: String = "", val offset: Int = 0) {
     fun json() = JSONObject().put("anchor", id).put("quote", quote).put("offset", offset)
@@ -53,6 +55,9 @@ class ReaderWeb(
     title: String,
     html: String,
     asset: (String) -> ReaderAsset?,
+    initialColors: ReaderColors,
+    initialPreferences: ReadingSettings,
+    initialFontScale: Float,
     private val onLink: (Uri) -> Unit,
     private val onPosition: (ReaderLocation) -> Unit,
     private val onFootnote: (ReaderFootnote) -> Unit,
@@ -88,13 +93,20 @@ class ReaderWeb(
         settings.setSupportMultipleWindows(false)
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.builtInZoomControls = false
-        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        setBackgroundColor(initialColors.paper.toColorInt())
+        settings.textZoom = textZoom(initialFontScale)
+        // The renderer can paint before onPageFinished. Serve the same app-defined
+        // variables in the blocking stylesheet without allowing inline archive CSS.
+        val initialStyle = styleVariables(initialColors, initialPreferences).entries
+            .joinToString("", "\n:root {", "}") { (name, value) -> "--$name:$value;" }
+            .toByteArray(Charsets.UTF_8)
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/reader/") { path ->
                 when (path) {
                     "index.html" -> WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(template))
                     "wenkai.ttf" -> WebResourceResponse("font/ttf", null, context.assets.open("fonts/LXGWWenKaiLite-Regular.ttf"))
-                    "layout.css" -> WebResourceResponse("text/css", "UTF-8", context.assets.open("reader.css"))
+                    "layout.css" -> WebResourceResponse("text/css", "UTF-8",
+                        SequenceInputStream(context.assets.open("reader.css"), ByteArrayInputStream(initialStyle)))
                     "notes.js" -> WebResourceResponse("application/javascript", "UTF-8", context.assets.open("reader-notes.js"))
                     "layout.js" -> WebResourceResponse("application/javascript", "UTF-8", context.assets.open("reader-layout.js"))
                     "runtime.js" -> WebResourceResponse("application/javascript", "UTF-8", context.assets.open("reader.js"))
@@ -223,23 +235,9 @@ class ReaderWeb(
     }
 
     fun appearance(colors: ReaderColors, preferences: ReadingSettings, fontScale: Float, keepPosition: Boolean = true) {
-        settings.textZoom = (fontScale * 100).toInt().coerceIn(50, 250)
-        val variables = JSONObject()
-            .put("paper", colors.paper).put("ink", colors.ink).put("accent", colors.accent).put("rule", colors.rule)
-            .put("voice", if (colors.dark) "rgba(103,204,187,.28)" else "rgba(43,145,129,.23)")
-            .put("highlight", if (colors.dark) "#654736" else "#FAD9A1")
-            .put("size", "${preferences.fontSize}px").put("spacing", preferences.lineHeight / 100.0)
-            .put("margin", "${preferences.margin}px")
-            .put("paragraph-gap", "${preferences.paragraphSpacing / 100.0}em")
-            .put("first-indent", if (preferences.firstLineIndent) "2em" else "0em")
-            .put("measure", "${preferences.readingWidth.columns}em")
-            .put("scheme", if (colors.dark) "dark" else "light")
-            .put("paged", if (preferences.paged) "yes" else "no")
-            .put("face", when (preferences.font) {
-                ReaderFont.SANS -> "sans-serif"
-                ReaderFont.SERIF -> "'Noto Serif CJK SC','Noto Serif SC',serif"
-                ReaderFont.KAI -> "WenKai,serif"
-            })
+        setBackgroundColor(colors.paper.toColorInt())
+        settings.textZoom = textZoom(fontScale)
+        val variables = JSONObject(styleVariables(colors, preferences))
         val motion = preferences.motion.moves && android.animation.ValueAnimator.areAnimatorsEnabled()
         script("gestures(${preferences.tapEdges},${preferences.autoHideTools},$motion)")
         script("typography($variables,$keepPosition)") { if (keepPosition) reportPosition() }
@@ -356,6 +354,26 @@ class ReaderWeb(
     private fun parseObject(value: String): JSONObject? = runCatching { JSONObject(value) }.getOrNull()
 
     companion object {
+        private fun textZoom(scale: Float) = (scale * 100).toInt().coerceIn(50, 250)
+
+        private fun styleVariables(colors: ReaderColors, preferences: ReadingSettings) = mapOf(
+            "paper" to colors.paper, "ink" to colors.ink, "accent" to colors.accent, "rule" to colors.rule,
+            "voice" to if (colors.dark) "rgba(103,204,187,.28)" else "rgba(43,145,129,.23)",
+            "highlight" to if (colors.dark) "#654736" else "#FAD9A1",
+            "size" to "${preferences.fontSize}px", "spacing" to (preferences.lineHeight / 100.0).toString(),
+            "margin" to "${preferences.margin}px",
+            "paragraph-gap" to "${preferences.paragraphSpacing / 100.0}em",
+            "first-indent" to if (preferences.firstLineIndent) "2em" else "0em",
+            "measure" to "${preferences.readingWidth.columns}em",
+            "scheme" to if (colors.dark) "dark" else "light",
+            "paged" to if (preferences.paged) "yes" else "no",
+            "face" to when (preferences.font) {
+                ReaderFont.SANS -> "sans-serif"
+                ReaderFont.SERIF -> "'Noto Serif CJK SC','Noto Serif SC',serif"
+                ReaderFont.KAI -> "WenKai,serif"
+            }
+        )
+
         const val Host = "appassets.androidplatform.net"
         private const val Index = "https://$Host/reader/index.html"
 

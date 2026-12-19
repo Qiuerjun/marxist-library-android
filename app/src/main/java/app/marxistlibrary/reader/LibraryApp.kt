@@ -3,6 +3,7 @@ package app.marxistlibrary.reader
 import android.app.Application
 import android.content.Context
 import android.os.Process
+import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
@@ -24,6 +25,7 @@ import app.marxistlibrary.reader.settings.ReadingSettings
 import app.marxistlibrary.reader.settings.Settings
 import app.marxistlibrary.reader.sources.ArchiveHttp
 import app.marxistlibrary.reader.sources.Mirrors
+import app.marxistlibrary.reader.ui.CoverImages
 import app.marxistlibrary.reader.update.AppUpdates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,7 +75,7 @@ class LibraryApp : Application(), Configuration.Provider {
         }
         scope.launch {
             archive.installSeed()
-            runCatching { archive.trimCache() }
+            archive.requestCacheTrim()
             launch { runCatching { downloads.restoreInterrupted() } }
             launch { runCatching { archive.refreshOfflineIndex() } }
             if (mirrors.online() && database.library().page("/chinese/") == null) {
@@ -118,6 +120,8 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val settings = app.settings
     val preferences = app.preferences
     val preferencesReady = app.preferencesReady
+    internal val covers = CoverImages()
+    internal val resumeEntries = LruCache<Pair<String, String>, Pair<CatalogEntry?, CatalogEntry?>>(100)
     // Keep live results across short tab switches, then release them instead of showing stale rows on return.
     private val whileBrowsing = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0)
     val catalog = app.database.library().homeCatalog().stateIn(viewModelScope, whileBrowsing, emptyList())

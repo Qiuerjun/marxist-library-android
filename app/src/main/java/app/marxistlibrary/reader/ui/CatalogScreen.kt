@@ -288,7 +288,7 @@ private fun Featured(
     }
     val title = info?.title ?: recommendation?.title.orEmpty()
     val cover = if (coverStyle == CoverStyle.SOURCE_IMAGE) {
-        sourceCover(model.archive, info?.coverPath ?: recommendation?.path.orEmpty())
+        sourceCover(model, info?.coverPath ?: recommendation?.path.orEmpty())?.image
     } else null
     val source = remember { MutableInteractionSource() }
     val colors = MaterialTheme.colorScheme
@@ -335,10 +335,16 @@ private fun Featured(
 @Composable
 internal fun rememberResumeInfo(model: LibraryModel, position: ReadingPosition): ResumeInfo =
     key(position.edition, position.path) {
-        val fallback = remember(position) { resumeInfo(position, null, null) }
+        // The first frame after returning from a chapter needs its book path, too.
+        val lookup = position.edition to position.path
+        val fallback = remember(position) {
+            val cached = model.resumeEntries.get(lookup)
+            resumeInfo(position, cached?.first, cached?.second)
+        }
         val resolved by produceState(fallback, position) {
             val entry = model.archive.entry(position.path)
             val parent = model.archive.bookParent(position.path, position.edition)
+            model.resumeEntries.put(lookup, entry to parent)
             value = resumeInfo(position, entry, parent)
         }
         resolved

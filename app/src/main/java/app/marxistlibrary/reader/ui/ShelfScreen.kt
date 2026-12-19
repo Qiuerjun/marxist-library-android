@@ -81,6 +81,14 @@ private enum class ShelfOrder(val label: String) {
     NEWEST("时间从新到旧"), OLDEST("时间从旧到新"), TITLE("按标题排序"), PROGRESS("进度从高到低")
 }
 
+internal fun ReadingPosition.shelfRoute(directory: String?, info: ResumeInfo): DocumentRoute {
+    if (directory == null || anchor.startsWith("pdf:") || anchor.startsWith("epub:") ||
+        PageFormat.fromPath(path) in setOf(PageFormat.PDF, PageFormat.EPUB)) return DocumentRoute.from(this)
+    // An independently opened chapter can have its own progress key, distinct from the book.
+    return DocumentRoute(directory, title = info.title.takeIf { directory == info.coverPath }.orEmpty(),
+        resumeEdition = edition.takeIf { it != directory })
+}
+
 internal fun shelfProgress(position: ReadingPosition, chapter: Boolean): String? {
     val percent = position.progress ?: return null
     val scope = when {
@@ -294,7 +302,13 @@ internal fun ShelfScreen(
                             Box(if (motion.moves) Modifier.animateItem() else Modifier) {
                                 ShelfBook(model, grid, showImage, info.coverPath, info.title, detail, item,
                                     item.path in downloaded, picked.isNotEmpty(), item.edition in picked,
-                                    { toggle(item.edition) }, { open(DocumentRoute.from(item)) }, operation, info.chapter, info.author) {
+                                    { toggle(item.edition) }, {
+                                        model.action {
+                                            val directory = model.archive.shelfDirectory(item.path, item.edition)
+                                            open(item.shelfRoute(directory, info))
+                                        }
+                                    }, operation, info.chapter, info.author,
+                                    resume = { open(DocumentRoute.from(item)) }) {
                                     pendingRemoval = setOf(item.edition)
                                 }
                             }
@@ -394,13 +408,19 @@ internal fun readingGroup(time: Long, today: LocalDate, zone: ZoneId): String =
 private fun ShelfBook(
     model: LibraryModel, grid: Boolean, showImage: Boolean, path: String, title: String, detail: String,
     position: ReadingPosition?, downloaded: Boolean, selecting: Boolean, checked: Boolean, toggle: () -> Unit,
-    open: () -> Unit, action: String, chapter: Boolean = false, author: String = "", remove: () -> Unit
+    open: () -> Unit, action: String, chapter: Boolean = false, author: String = "",
+    resume: (() -> Unit)? = null, remove: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val image = if (showImage) sourceCover(model.archive, path, cachedOnly = true) else null
+    val artwork = if (showImage) sourceCover(model, path, cachedOnly = true) else null
+    fun openBook() {
+        // A large grid may have evicted a still-visible cover. Hand it back before navigation.
+        if (artwork != null) model.covers.put(path, artwork)
+        open()
+    }
     val cover: @Composable () -> Unit = {
         BookCover(title, if (grid) 100.dp else 60.dp, if (grid) 138.dp else 83.dp,
-            Modifier.sharedCover(path), author = author, cover = image)
+            Modifier.sharedCover(path), author = author, cover = artwork?.image)
     }
     val info: @Composable RowScope.() -> Unit = {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -413,6 +433,7 @@ private fun ShelfBook(
         if (selecting) Checkbox(checked, null, Modifier.padding(horizontal = 12.dp)) else Box {
             IconAction(Glyph.MORE, "《$title》更多操作") { expanded = true }
             DropdownMenu(expanded, { expanded = false }) {
+                if (resume != null) DropdownMenuItem(text = { Text("继续阅读") }, onClick = { expanded = false; resume() })
                 DropdownMenuItem(text = { Text("多选") }, onClick = { expanded = false; toggle() })
                 DropdownMenuItem(text = { Text(action) }, onClick = { expanded = false; remove() })
             }
@@ -423,7 +444,7 @@ private fun ShelfBook(
         color = if (checked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
         val tile = Modifier.fillMaxWidth().semantics { if (selecting) selected = checked }
             .combinedClickable(role = Role.Button, onClickLabel = if (selecting) "切换选择" else "打开文献",
-                onLongClickLabel = "多选", onLongClick = toggle, onClick = if (selecting) toggle else open)
+                onLongClickLabel = "多选", onLongClick = toggle, onClick = if (selecting) toggle else ::openBook)
         if (grid) Column(tile.padding(start = 10.dp, top = 14.dp, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.padding(end = 10.dp)) { cover() }

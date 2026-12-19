@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marxistlibrary.reader.CatalogEntry
 import app.marxistlibrary.reader.DocumentRoute
 import app.marxistlibrary.reader.LibraryModel
+import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.catalog.ArchiveMarkup
 import app.marxistlibrary.reader.catalog.ArchiveProgress
 import app.marxistlibrary.reader.catalog.ArchiveStage
@@ -256,6 +257,9 @@ fun DocumentScreen(
                 retry = { page = null; reload++ })
         else -> {
             val independent = entry?.category == "作者" || route.path == "/chinese/" || entry?.category == "专题"
+            val resumeEdition = route.resumeEdition ?: route.edition
+            val history by model.recent.collectAsStateWithLifecycle()
+            val latest = history?.firstOrNull { it.edition == resumeEdition }
             val trail by produceState(
                 if (route.path == LibraryDirectory.ref.path) emptyList() else listOf(LibraryDirectory), route, current.digest
             ) {
@@ -270,7 +274,7 @@ fun DocumentScreen(
                 model = model, page = current, title = entry?.title ?: current.title, author = entry?.author.orEmpty(), origin = origin,
                 authorPage = entry?.category == "作者", back = back, favorite = favorite, toggleFavorite = { toggleFavorite(current) },
                 refresh = pickSource, progress = progress, problem = problem,
-                trail = trail,
+                trail = trail, latest = latest,
                 openAncestor = { index ->
                     val step = trail[index]
                     openDirectory(DocumentRoute(step.ref.path, title = step.title, parent = ancestorPaths.getOrNull(index - 1).orEmpty(),
@@ -286,9 +290,9 @@ fun DocumentScreen(
                 },
                 openLatest = {
                     model.action {
-                        val latest = model.library.mostRecent(route.edition)
-                        if (latest != null && latest.path != current.ref.path) {
-                            open(DocumentRoute.from(latest).copy(parent = current.ref.path, ancestors = ancestorPaths))
+                        val saved = model.library.mostRecent(resumeEdition)
+                        if (saved != null) {
+                            open(saved.readerRoute(current, ancestorPaths))
                         } else {
                             current.chapters.firstOrNull { ArchiveMarkup.supportedPath(it.ref.path) }?.let {
                                 open(childRoute(it))
@@ -303,6 +307,15 @@ fun DocumentScreen(
             )
         }
     }
+}
+
+internal fun ReadingPosition.readerRoute(directory: OpenPage, ancestors: List<String>): DocumentRoute {
+    // Multi-volume works may resume inside a different directory. Let the reader recover
+    // the actual sibling list in that case, rather than treating volumes as chapters.
+    val samePage = path == directory.ref.path
+    val direct = directory.chapters.any { it.ref.path == path }
+    return DocumentRoute.from(this).copy(textOnly = samePage,
+        parent = if (direct && !samePage) directory.ref.path else "", ancestors = ancestors)
 }
 
 @Composable
@@ -334,13 +347,14 @@ internal fun selectedChapters(downloadable: List<Chapter>, selected: Set<String>
 @Composable
 private fun DirectoryPage(
     model: LibraryModel, page: OpenPage, title: String, author: String, origin: String, authorPage: Boolean, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
-    refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, openAncestor: (Int) -> Unit,
+    refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, latest: ReadingPosition?,
+    openAncestor: (Int) -> Unit,
     openChapter: (Chapter) -> Unit,
     openLatest: () -> Unit, readPage: () -> Unit, download: (List<Chapter>) -> Unit, openOriginal: () -> Unit, search: () -> Unit
 ) {
     val context = LocalContext.current
     val preferences by model.preferences.collectAsStateWithLifecycle()
-    val cover = if (preferences.coverStyle == CoverStyle.SOURCE_IMAGE) sourceCover(model.archive, page.ref.path, page) else null
+    val cover = if (preferences.coverStyle == CoverStyle.SOURCE_IMAGE) sourceCover(model, page.ref.path, page)?.image else null
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var filter by rememberSaveable { mutableStateOf("") }
@@ -349,6 +363,12 @@ private fun DirectoryPage(
         if (term.isEmpty()) page.chapters else page.chapters.filter { it.title.contains(term, ignoreCase = true) }
     }
     val downloadable = remember(page.chapters) { page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) } }
+    val lastChapter = remember(page.chapters, latest) {
+        latest?.let { saved ->
+            page.chapters.find { it.ref.path == saved.path && it.ref.anchor == saved.anchor }
+                ?: page.chapters.singleOrNull { it.ref.path == saved.path }
+        }
+    }
     var more by remember { mutableStateOf(false) }
     BackHandler(selectionMode) { selectionMode = false }
     val chosen = if (selectionMode && page.details.downloadsAllowed) selectedChapters(downloadable, selected) else null
@@ -372,7 +392,9 @@ private fun DirectoryPage(
                 }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                if (downloadable.isNotEmpty()) Button(onClick = openLatest) { Text("阅读") }
+                if (downloadable.isNotEmpty() || latest != null) Button(onClick = openLatest) {
+                    Text(if (latest != null) "续读" else "阅读")
+                }
                 val size by animateFloatAsState(if (favorite && motion.moves) 1.16f else 1f, tween(motion.duration(170)))
                 val tint by animateColorAsState(if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(motion.duration(160)))
                 TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggleFavorite() }) {
@@ -446,6 +468,8 @@ private fun DirectoryPage(
                                         EntryRow(chapter.title) { openChapter(chapter) }
                                     }
                                 }
+                            } else if (chapter == lastChapter) {
+                                EntryRow(chapter.title, "上次读到这里", Glyph.CLOCK, current = true, onClick = openLatest)
                             } else EntryRow(chapter.title) { openChapter(chapter) }
                         }
                     }

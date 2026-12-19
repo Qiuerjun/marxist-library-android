@@ -507,7 +507,7 @@ fun TextReader(
                 key(route, page.digest, anchorPrefix) {
                     AndroidView(
                         factory = { ctx ->
-                            ReaderWeb(ctx, title, html, asset,
+                            ReaderWeb(ctx, title, html, asset, currentColors, currentSettings, fontScale,
                                 onLink = { uri -> capture { currentLink(uri) } },
                                 onPosition = {
                                     location = it

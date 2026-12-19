@@ -263,6 +263,7 @@ fun SettingsScreen(
                             model.action {
                                 try {
                                     val freed = model.archive.trimCache(clear = true)
+                                    model.covers.evictAll()
                                     storage = model.archive.storageUsage()
                                     model.notice("已清理 ${android.text.format.Formatter.formatShortFileSize(context, freed)} 缓存")
                                 } finally { cleaning = false }

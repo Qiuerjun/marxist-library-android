@@ -1,6 +1,7 @@
 package app.marxistlibrary.reader.ui
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,11 +74,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import android.text.format.Formatter
-import app.marxistlibrary.reader.catalog.Archive
+import app.marxistlibrary.reader.LibraryModel
 import app.marxistlibrary.reader.catalog.ArchiveProgress
 import app.marxistlibrary.reader.catalog.OpenPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 enum class Glyph {
@@ -325,28 +328,58 @@ fun EntryRow(
     }
 }
 
-@Composable
-fun sourceCover(archive: Archive, path: String, page: OpenPage? = null, cachedOnly: Boolean = false): ImageBitmap? =
-    produceState<ImageBitmap?>(null, archive, path, page?.details?.cover, page?.digest, cachedOnly) {
-        value = null
-        val file = try {
-            when {
-                cachedOnly -> archive.cachedCover(path)
-                page != null -> archive.coverFile(page)
-                else -> archive.coverFile(path)
-            }
-        } catch (_: IOException) {
-            null
-        } ?: return@produceState
-        value = withContext(Dispatchers.IO) {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
-            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+internal class CoverImages : LruCache<String, CoverImages.Entry>(6 * 1024 * 1024) {
+    data class Entry(val file: File, val modified: Long, val target: Int, val image: ImageBitmap, val bytes: Int)
+
+    override fun sizeOf(key: String, value: Entry) = maxOf(16 * 1024, value.bytes)
+
+    suspend fun decode(file: File, previous: Entry?, target: Int): Entry? = withContext(Dispatchers.IO) {
+        val modified = file.lastModified()
+        if (modified != 0L && previous?.file == file && previous.modified == modified && previous.target == target) {
+            return@withContext previous
         }
-    }.value
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        var sample = 1
+        val edge = maxOf(bounds.outWidth, bounds.outHeight)
+        while (edge / sample > 512 || edge / sample / 2 >= target) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return@withContext null
+        Entry(file, modified, target, bitmap.asImageBitmap(), bitmap.allocationByteCount)
+    }
+}
+
+@Composable
+internal fun sourceCover(model: LibraryModel, path: String, page: OpenPage? = null, cachedOnly: Boolean = false): CoverImages.Entry? =
+    key(model, path, page?.onlinePreview == true) {
+        val archive = model.archive
+        val cache = model.covers
+        val preview = page?.onlinePreview == true
+        // The grid has the tallest cover. Lower-density tablets show many more books at once.
+        val target = with(LocalDensity.current) { 138.dp.roundToPx().coerceIn(1, 512) }
+        val initial = remember { if (preview) null else cache.get(path) }
+        produceState(initial, page?.details?.cover, page?.digest, cachedOnly, target) {
+            // A seed directory has no image metadata. Keep the shelf bitmap until the real page arrives.
+            if (page != null && page.digest.isBlank() && page.details.cover == null) return@produceState
+            val previous = value
+            val file = try {
+                when {
+                    cachedOnly -> archive.cachedCover(path)
+                    page != null -> archive.coverFile(page)
+                    else -> archive.coverFile(path)
+                }
+            } catch (_: IOException) {
+                null
+            }
+            val resolved = file?.let { cache.decode(it, previous, target) }
+            if (!preview) {
+                if (resolved != null) cache.put(path, resolved)
+                else if (previous != null && cache.get(path) === previous) cache.remove(path)
+            }
+            value = resolved
+        }.value
+    }
 
 private fun verticalCoverText(text: String, limit: Int): String? {
     val label = text.trim()

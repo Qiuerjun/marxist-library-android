@@ -59,18 +59,24 @@ data class WebReply(
 
 // The reader and downloader use the same URL, redirect and response constraints.
 class ArchiveHttp(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(Duration.ofSeconds(5))
-        .readTimeout(Duration.ofSeconds(10))
-        .build(),
+    suppliedClient: OkHttpClient? = null,
     private val useSystemProxy: suspend () -> Boolean = { false }
 ) {
-    private val publicDirect = client.newBuilder().proxy(Proxy.NO_PROXY)
-        .dns(mirrorDns(client.dns::lookup) { false }).build()
-    private val localDirect = client.newBuilder().proxy(Proxy.NO_PROXY)
-        .dns(mirrorDns(client.dns::lookup) { true }).build()
+    // Opening the local library should not initialize the network stack or TLS provider.
+    private val client by lazy {
+        suppliedClient ?: OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(Duration.ofSeconds(5))
+            .readTimeout(Duration.ofSeconds(10))
+            .build()
+    }
+    private val publicDirect by lazy {
+        client.newBuilder().proxy(Proxy.NO_PROXY).dns(mirrorDns(client.dns::lookup) { false }).build()
+    }
+    private val localDirect by lazy {
+        client.newBuilder().proxy(Proxy.NO_PROXY).dns(mirrorDns(client.dns::lookup) { true }).build()
+    }
 
     suspend fun get(
         source: Source,

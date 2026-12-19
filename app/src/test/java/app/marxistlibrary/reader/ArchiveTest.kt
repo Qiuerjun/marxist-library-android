@@ -247,6 +247,12 @@ class ArchiveTest {
     }
 
     @Test
+    fun variantDictionarySupportsSupplementaryKeysAndUsesTheFirstChoice() {
+        val chinese = ChineseText.fromLines(sequenceOf("", "壞行\t误", "缺", "𠮷\t吉 其他", "國\t国 國"))
+        assertEquals("吉国壞行缺", chinese.fold("𠮷國壞行缺"))
+    }
+
+    @Test
     fun chineseBigramQueryUsesNormalizedUnicodeAndBoundTerms() {
         val chinese = ChineseText.fromLines(sequenceOf("國\t国", "與\t与", "論\t论"))
         val text = chinese.fold("國家與論述　ＡＢＣ（２０２６）")

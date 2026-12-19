@@ -101,6 +101,11 @@ class Archive(
         }
     }
 
+    // Coalesce startup maintenance with early page and image loads. Keep explicit clears immediate.
+    internal fun requestCacheTrim() {
+        trimRequests.trySend(Unit)
+    }
+
     fun keepOpen(path: String): () -> Unit {
         openPages.merge(path, 1, Int::plus)
         return {
@@ -108,7 +113,7 @@ class Archive(
                 if (count == 1) onlineFiles.remove(path)
                 (count - 1).takeIf { it > 0 }
             }
-            trimRequests.trySend(Unit)
+            requestCacheTrim()
         }
     }
 
@@ -318,9 +323,35 @@ class Archive(
     }
 
     suspend fun bookParent(path: String, edition: String): CatalogEntry? = withContext(Dispatchers.IO) {
+        parentPath(path, edition)?.let { dao.entry(it) }
+    }
+
+    private fun parentPath(path: String, edition: String): String? {
         val parent = if (edition != path) edition else seeds.parent(path)?.parent
             ?: dao.directoryParents(path).singleOrNull()?.parent
-        parent?.takeUnless { it == LibraryDirectory.ref.path }?.let { dao.entry(it) }
+        return parent?.takeUnless { it == LibraryDirectory.ref.path }
+    }
+
+    // Resolve on tap, even if the shelf is still showing provisional chapter metadata.
+    // Never require a download of the parent just to reopen an offline chapter.
+    suspend fun shelfDirectory(path: String, edition: String): String? = withContext(Dispatchers.IO) {
+        if (path == edition && dao.savedFormats(listOf(path)).firstOrNull()?.format == PageFormat.DIRECTORY.name) {
+            return@withContext path
+        }
+        val candidate = parentPath(path, edition) ?: return@withContext null
+        val entry = dao.entry(candidate)
+        if (entry?.category in setOf("作者", "专题", "词典") || path == edition && entry?.category == "全集") {
+            return@withContext null
+        }
+        val saved = dao.page(candidate)
+        if (saved != null && files.exists(PageFormat.valueOf(saved.format), saved.digest)) {
+            if (saved.format != PageFormat.DIRECTORY.name) return@withContext null
+            // A direct link can also point to an article listed on a general collection page.
+            if (path == edition && decode(saved.metadata).chapters.none { it.ref.path == path }) return@withContext null
+            return@withContext candidate
+        }
+        candidate.takeIf { seeds.children(it).isNotEmpty() ||
+            (path != edition && entry?.kind == "directory" && mirrors.online()) }
     }
 
     // History and bookmarks retain the edition but not the navigation stack.
@@ -532,7 +563,7 @@ class Archive(
             }
             if (parsed.details.chapters.isNotEmpty()) saveLinks(ref, parsed, entry)
         }
-        trimRequests.trySend(Unit)
+        requestCacheTrim()
         return page
     }
 
@@ -589,7 +620,7 @@ class Archive(
         val row = SavedPage(ref.path, title, format.name, attachment.digest, json.encodeToString(details), source.id,
             attachment.tag, attachment.modified, now, now, attachment.file.length())
         dao.putPage(row)
-        trimRequests.trySend(Unit)
+        requestCacheTrim()
         return page
     }
 
@@ -599,7 +630,7 @@ class Archive(
             onlineFiles[path] = files.resources(page.format, page.digest, page.details)
             count
         }
-        trimRequests.trySend(Unit)
+        requestCacheTrim()
         return page
     }
 
@@ -627,7 +658,7 @@ class Archive(
         if (files.image(illustration.key, illustration.extension).isFile) return@withPermit
         val reply = http.get(source, illustration.path, 15 * 1024 * 1024, network = network)
         files.putImage(illustration, reply.bytes)
-        trimRequests.trySend(Unit)
+        requestCacheTrim()
     }
 
     private suspend fun <T : Any> fromSources(

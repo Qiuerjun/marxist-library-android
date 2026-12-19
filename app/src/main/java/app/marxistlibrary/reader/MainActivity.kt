@@ -80,7 +80,8 @@ data class DocumentRoute(
     val digest: String = "",
     val textOnly: Boolean = false,
     val ancestors: List<String> = emptyList(),
-    val sourceOverride: String? = null
+    val sourceOverride: String? = null,
+    val resumeEdition: String? = null
 ) : NavKey {
     val ref get() = ArchiveRef(path, anchor)
 

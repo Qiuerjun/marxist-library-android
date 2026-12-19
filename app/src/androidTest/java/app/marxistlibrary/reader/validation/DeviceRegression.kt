@@ -42,6 +42,9 @@ import app.marxistlibrary.reader.reader.EpubBook
 import app.marxistlibrary.reader.reader.IsolatedPdfBook
 import app.marxistlibrary.reader.reader.ReaderWeb
 import app.marxistlibrary.reader.search.ChineseText
+import app.marxistlibrary.reader.settings.ReadingSettings
+import app.marxistlibrary.reader.ui.CoverImages
+import app.marxistlibrary.reader.ui.readerColors
 import app.marxistlibrary.reader.sources.ArchiveRef
 import app.marxistlibrary.reader.sources.ArchiveHttp
 import app.marxistlibrary.reader.sources.MainSource
@@ -91,6 +94,8 @@ class DeviceRegression : Instrumentation() {
             "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
             "Bottom bar drag and pager preserve search state" to ::tabNavigation,
             "Shelf sorting and chapter completion labels" to ::shelfSorting,
+            "Recent book opens directory before resuming its saved paragraph" to ::shelfDirectory,
+            "Shelf and directory reuse the same local cover" to ::coverImages,
             "Settings toolbar and system back return one level at a time" to ::settingsNavigation,
             "WebView notes, highlights, search anchors and speech batches" to ::readerScript,
             "Anchored HTML keeps its position after recreation" to { recreateReader(epub = false) },
@@ -117,6 +122,31 @@ class DeviceRegression : Instrumentation() {
         finish(if (passed == cases.size) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", "\n" + report.joinToString("\n") + "\n$passed / ${cases.size} passed\n")
         })
+    }
+
+    private suspend fun coverImages() {
+        val cache = CoverImages()
+        val path = "/chinese/test/index.htm"
+        val file = File.createTempFile("cover", ".png", targetContext.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(384, 512, Bitmap.Config.ARGB_8888)
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val shelf = checkNotNull(cache.decode(file, null, 207))
+            check(shelf.image.height == 256)
+            cache.put(path, shelf)
+            check(cache.get(path)?.image === shelf.image)
+            check(cache.get("/chinese/another/index.htm") == null)
+            check(cache.decode(file, cache.get(path), 207) === shelf)
+            check(cache.decode(file, shelf, 414)?.image?.height == 512)
+            repeat(40) { cache.put("/chinese/other/$it.htm", shelf) }
+            check(cache.get(path) == null)
+            cache.put(path, shelf)
+            check(cache.get(path) === shelf)
+            check(file.delete())
+            check(cache.decode(file, shelf, 207) == null)
+        } finally {
+            file.delete()
+        }
     }
 
     private fun migration() = IndexCatalogTitles((targetContext.applicationContext as LibraryApp).chinese)
@@ -570,6 +600,60 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
+    private suspend fun shelfDirectory() {
+        val app = targetContext.applicationContext as LibraryApp
+        val dao = app.database.library()
+        val prefix = "/chinese/fixtures/${UUID.randomUUID()}"
+        val book = "$prefix/index.htm"
+        val chapter = "$prefix/02.htm"
+        val title = "书架验证第二章"
+        val now = System.currentTimeMillis()
+        val contents = """{"markupVersion":2,"chapters":[
+            {"ref":{"path":"$prefix/01.htm"},"title":"书架验证第一章"},
+            {"ref":{"path":"$chapter"},"title":"$title"}]}"""
+        val directory = app.archive.files.putBody("<p>$book</p>")
+        val body = app.archive.files.putBody("<!--$chapter-->" + (1..80).joinToString("") {
+            "<p id='p$it' data-reading-anchor>这是验证书架续读的正文第 $it 段。</p>"
+        })
+        var activity: Activity? = null
+        try {
+            dao.putPage(SavedPage(book, "书架验证目录", "DIRECTORY", directory, contents, "", null, null, now, now, 100))
+            dao.putPage(SavedPage(chapter, title, "ARTICLE", body, "{}", "", null, null, now, now, 100))
+            dao.putPosition(ReadingPosition(book, chapter, title, body, "p35", "", 0, now, 42))
+            activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            settledResult("浏览文库")
+            val window = activity.window.decorView
+            var bar = 0
+            runOnMainSync {
+                val bottom = ViewCompat.getRootWindowInsets(window)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                bar = window.height - bottom - (30 * window.resources.displayMetrics.density).toInt()
+            }
+            swipe(window.width / 6, bar, window.width * 5 / 6, bar)
+            tap(settledResult("最近阅读"))
+            tap(settledResult(title))
+            awaitControl("书架验证第一章", text = true)
+            awaitControl("上次读到这里", text = true)
+            tap(settledResult("续读"))
+            val reader = awaitReader(activity)
+            withTimeout(8_000) {
+                while (javascript(reader, "Math.abs(document.getElementById('p35').getBoundingClientRect().top) < 80") != "true") delay(100)
+            }
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            settledResult("续读")
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitControl("设置与备份")
+            settledResult(title)
+        } finally {
+            runOnMainSync { activity?.finish() }
+            waitForIdleSync()
+            dao.removePosition(book)
+            dao.removePage(chapter, body)
+            dao.removePage(book, directory)
+            app.archive.files.body(body).delete()
+            app.archive.files.body(directory).delete()
+        }
+    }
+
     private suspend fun settingsNavigation() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
@@ -633,12 +717,21 @@ class DeviceRegression : Instrumentation() {
         }
         try {
             runOnMainSync {
+                val preferences = ReadingSettings(fontSize = 19)
                 activity.addContentView(ReaderWeb(activity, "阅读样本", html, { null },
+                    readerColors(preferences, dark = true), preferences, 1f,
                     onLink = {}, onPosition = {}, onFootnote = {}, onSelection = { _, _ -> },
                     onReady = { ready.complete(it) }, onRendererGone = {}, onFind = { _, _ -> }),
                     ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
             val view = withTimeout(15_000) { ready.await() }
+            // Inspect the blocking stylesheet before the first JS typography call.
+            check(javascript(view, """
+                !document.documentElement.hasAttribute('data-ready') &&
+                getComputedStyle(document.documentElement).backgroundColor === 'rgb(29, 26, 24)' &&
+                getComputedStyle(document.body).color === 'rgb(233, 224, 216)' &&
+                getComputedStyle(document.body).getPropertyValue('--size').trim() === '19px'
+            """.trimIndent()) == "true") { "Reader opened with the wrong initial theme or typography" }
             // Both the native typography preview and the offline WebView must resolve the bundled font.
             val face = android.graphics.Typeface.createFromAsset(targetContext.assets, "fonts/LXGWWenKaiLite-Regular.ttf")
             check(Paint().apply { typeface = face }.hasGlyph("文"))
