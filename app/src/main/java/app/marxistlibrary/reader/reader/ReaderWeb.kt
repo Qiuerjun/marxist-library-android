@@ -39,7 +39,8 @@ data class TextAnchor(val id: String = "", val quote: String = "", val offset: I
     }
 }
 
-data class ReaderSelection(val anchor: TextAnchor, val text: String)
+data class ReaderSelection(val anchor: TextAnchor, val text: String, val cursor: SpeechCursor? = null)
+internal data class ParagraphBatch(val rows: List<Pair<Int, String>>, val next: Int)
 data class ReaderFootnote(val index: Int, val label: String, val text: String, val shortened: Boolean)
 data class ReaderLocation(val anchor: TextAnchor, val progress: Int, val atFootnote: Boolean, val section: String)
 data class SpokenText(val text: String, val block: Int, val offset: Int)
@@ -74,6 +75,54 @@ class ReaderWeb(
     private val readScroll = Runnable { reportPosition() }
     private val highlightId = View.generateViewId()
     private val noteId = View.generateViewId()
+    private val excerptId = View.generateViewId()
+    internal var useLibraryMenu = false
+    internal var onExcerpt: ((ReaderSelection) -> Unit)? = null
+    internal var onMarked: ((Bookmark) -> Unit)? = null
+    internal var onToolbar: ((Rect?) -> Unit)? = null
+    internal var onExpanded: ((String, ReaderSelection) -> Unit)? = null
+    internal var onProblem: ((String) -> Unit)? = null
+    private var annotations = emptyList<Bookmark>()
+    private var floating: ActionMode? = null
+
+    internal fun systemToolbar() {
+        (floating as? LibrarySelectionMode)?.useSystem()
+    }
+
+    internal fun finishSelection() { floating?.finish() }
+
+    internal fun expand(unit: String) {
+        // Chromium may end ActionMode as soon as JavaScript extends the range.
+        // Snapshot both endpoints before losing focus, then show the same actions in a sheet.
+        script("expanded(${JSONObject.quote(unit)})") { raw ->
+            val data = parseObject(raw)
+            val words = data?.optString("selection").orEmpty()
+            when {
+                data?.optBoolean("tooLong") == true -> onProblem?.invoke("选文超过 30000 个字符，请分段选取")
+                data == null || words.isBlank() -> onProblem?.invoke("请重新选取正文")
+                else -> {
+                    val result = ReaderSelection(TextAnchor.from(data), words, data.optJSONObject("cursor")?.let {
+                        SpeechCursor(it.getInt("block"), it.getInt("offset"))
+                    })
+                    finishSelection()
+                    onExpanded?.invoke(unit, result)
+                }
+            }
+        }
+    }
+
+    internal fun paragraphs(start: Int, deliver: (ParagraphBatch?) -> Unit) {
+        script("excerptParagraphs($start)") { raw ->
+            deliver(runCatching {
+                val data = JSONObject(raw)
+                val rows = data.getJSONArray("rows")
+                ParagraphBatch(List(rows.length()) {
+                    val row = rows.getJSONObject(it)
+                    row.getInt("index") to row.getString("text")
+                }, data.getInt("next"))
+            }.getOrNull())
+        }
+    }
     private val callbacks = Handler(Looper.getMainLooper())
     private var ready = false
     private var rendererGone = false
@@ -128,6 +177,10 @@ class ReaderWeb(
                         onToggleTools(uri.query == "hide")
                     }
                     val segments = uri.pathSegments
+                    if (request.hasGesture() && segments.size == 3 && segments[0] == "reader" && segments[1] == "mark") {
+                        annotations.getOrNull(segments.last().toIntOrNull() ?: -1)?.let { onMarked?.invoke(it) }
+                        return true
+                    }
                     if (request.hasGesture() && segments.size == 3 && segments[0] == "reader" && segments[1] == "note") {
                         segments[2].toIntOrNull()?.takeIf { it in 0 until 3000 }?.let(::previewFootnote)
                     }
@@ -192,18 +245,25 @@ class ReaderWeb(
         if (!exiting) readLocation { if (!exiting) it?.let(onPosition) }
     }
 
-    fun selection(deliver: (ReaderSelection?) -> Unit) {
-        script("selection()") { raw ->
+    fun selection(withCursor: Boolean = false, deliver: (ReaderSelection?) -> Unit) {
+        script("selection($withCursor)") { raw ->
             val value = parseObject(raw)
+            if (value?.optBoolean("tooLong") == true) {
+                onProblem?.invoke("选文超过 30000 个字符，请分段选取")
+                return@script
+            }
             deliver(if (value == null) null else value.optString("selection").takeIf(String::isNotBlank)?.let {
-                ReaderSelection(TextAnchor.from(value), it)
+                ReaderSelection(TextAnchor.from(value), it, value.optJSONObject("cursor")?.let { cursor ->
+                    SpeechCursor(cursor.getInt("block"), cursor.getInt("offset"))
+                })
             })
         }
     }
 
     fun updateMarks(bookmarks: List<Bookmark>) {
         val data = JSONArray()
-        bookmarks.filter { it.selection.isNotBlank() }.forEach {
+        annotations = bookmarks.filter { it.selection.isNotBlank() }
+        annotations.forEach {
             data.put(TextAnchor(it.anchor, it.quote, it.offset).json().put("selection", it.selection))
         }
         script("marks($data)")
@@ -287,6 +347,8 @@ class ReaderWeb(
 
     fun close() {
         if (closed) return
+        if (rendererGone) (floating as? LibrarySelectionMode)?.dispose() else finishSelection()
+        floating = null
         closed = true
         ready = false
         removeCallbacks(readScroll)
@@ -295,34 +357,53 @@ class ReaderWeb(
     }
 
     override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
-        return super.startActionMode(object : ActionMode.Callback2() {
+        if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
+        val actions = object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 if (!callback.onCreateActionMode(mode, menu)) return false
-                if (type == ActionMode.TYPE_FLOATING) {
-                    menu.add(0, highlightId, 10, "高亮")
-                    menu.add(0, noteId, 11, "添加笔记")
-                }
+                menu.add(0, highlightId, 10, "高亮")
+                menu.add(0, noteId, 11, "添加笔记")
+                if (onExcerpt != null) menu.add(0, excerptId, 12, "制作书摘")
+                floating = mode
                 return true
             }
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = callback.onPrepareActionMode(mode, menu)
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                if (item.itemId !in setOf(highlightId, noteId)) return callback.onActionItemClicked(mode, item)
+                if (item.itemId !in setOf(highlightId, noteId, excerptId)) return callback.onActionItemClicked(mode, item)
                 selection { result ->
-                    if (result != null) onSelection(result, item.itemId == noteId)
+                    if (result != null && item.itemId == excerptId) onExcerpt?.invoke(result)
+                    else if (result != null) onSelection(result, item.itemId == noteId)
                     mode.finish()
                 }
                 return true
             }
 
-            override fun onDestroyActionMode(mode: ActionMode) = callback.onDestroyActionMode(mode)
+            override fun onDestroyActionMode(mode: ActionMode) {
+                if (mode === floating) {
+                    floating = null
+                    onToolbar?.invoke(null)
+                }
+                callback.onDestroyActionMode(mode)
+            }
 
             override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
                 if (callback is ActionMode.Callback2) callback.onGetContentRect(mode, view, outRect)
                 else super.onGetContentRect(mode, view, outRect)
             }
-        }, type)
+        }
+        // A fast re-selection can replace a native menu with a local one before
+        // the platform gets another startActionMode call to retire the old menu.
+        floating?.finish()
+        if (useLibraryMenu && onToolbar != null && callback is ActionMode.Callback2 &&
+            !context.getSystemService(android.view.accessibility.AccessibilityManager::class.java).isTouchExplorationEnabled) {
+            val local = LibrarySelectionMode(this, actions, { onToolbar?.invoke(it) }) {
+                super.startActionMode(it, type)
+            }
+            return local.takeIf { it.start() }
+        }
+        return super.startActionMode(actions, type)
     }
 
     private fun script(action: String, callback: ((String) -> Unit)? = null) {
@@ -359,6 +440,7 @@ class ReaderWeb(
         private fun styleVariables(colors: ReaderColors, preferences: ReadingSettings) = mapOf(
             "paper" to colors.paper, "ink" to colors.ink, "accent" to colors.accent, "rule" to colors.rule,
             "voice" to if (colors.dark) "rgba(103,204,187,.28)" else "rgba(43,145,129,.23)",
+            "selection" to if (colors.dark) "rgba(255,185,151,.31)" else "rgba(167,70,38,.24)",
             "highlight" to if (colors.dark) "#654736" else "#FAD9A1",
             "size" to "${preferences.fontSize}px", "spacing" to (preferences.lineHeight / 100.0).toString(),
             "margin" to "${preferences.margin}px",

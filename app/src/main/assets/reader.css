@@ -356,3 +356,5 @@ mark[data-library-mark] {
     border-top: 1px solid var(--rule);
     font-size: .82em;
 }
+
+::selection { background: var(--selection); color: var(--ink); }

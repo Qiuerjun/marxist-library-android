@@ -1,5 +1,9 @@
 package app.marxistlibrary.reader
 
+import app.marxistlibrary.reader.ui.AutomaticUpdate
+import app.marxistlibrary.reader.ui.ExportPanel
+import app.marxistlibrary.reader.ui.ExportDock
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -63,7 +67,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable private data object CatalogRoute : NavKey
-@Serializable private data class SearchRoute(val collection: String = "", val title: String = "") : NavKey
+@Serializable private data class SearchRoute(val collection: String = "", val title: String = "", val query: String = "") : NavKey
 @Serializable private data class SettingsRoute(val page: String = "") : NavKey
 @Serializable private data class DownloadRoute(val id: Int) : NavKey
 @Serializable private data class OriginalPageRoute(val address: String) : NavKey
@@ -181,6 +185,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         LibraryTheme(preferences) {
+            ExportPanel(model)
+            app.marxistlibrary.reader.excerpt.ExcerptStudio(model)
+            LaunchedEffect(model) {
+                for (term in model.lookupText) open(SearchRoute(query = term))
+            }
+            if (preferences.checkApp && current == CatalogRoute) AutomaticUpdate(model, preferences, notices)
             val dark = LocalAppDark.current
             val motion = preferences.motion
             SideEffect {
@@ -215,11 +225,12 @@ class MainActivity : ComponentActivity() {
                                                 { open(DownloadRoute(it)) }, { open(SettingsRoute(it)) })
                                             if (current == CatalogRoute) SnackbarHost(notices, Modifier.align(Alignment.BottomCenter))
                                         }
+                                        ExportDock(model.exports)
                                         LibraryNavigation(navigation)
                                     }
                                 }
                                 entry<SearchRoute> { route ->
-                                    SearchScreen(model, ::open, { open(SettingsRoute()) }, route.collection, route.title, ::back)
+                                    SearchScreen(model, ::open, { open(SettingsRoute()) }, route.collection, route.title, ::back, initialQuery = route.query)
                                 }
                                 entry<SettingsRoute> { route ->
                                     SettingsScreen(model, route.page, { open(SettingsRoute(it)) }, ::back, ::open)

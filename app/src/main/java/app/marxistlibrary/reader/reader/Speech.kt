@@ -41,7 +41,7 @@ internal fun speechSentenceEnd(text: String, start: Int): Int {
 }
 
 internal fun SpokenText.cue(from: Int, to: Int): SpeechCue? {
-    if (from < 0 || to <= from || to > text.length) return null
+    if (block < 0 || from < 0 || to <= from || to > text.length) return null
     val start = if (from > 0 && text[from].isLowSurrogate()) from - 1 else from
     val end = if (text.getOrNull(to)?.isLowSurrogate() == true) to + 1 else to
     return SpeechCue(block, offset + start, offset + end)
@@ -114,14 +114,27 @@ class Speech(
         }
     }
 
-    fun start() {
+    fun start(cursor: SpeechCursor? = null, selection: String? = null) {
         if (!state.ready || state.loading || state.playing) return
         paragraphs = emptyList()
         index = 0
         nextBatch = null
         resumeAt = 0
         state = state.copy(spoken = 0, problem = "")
-        loadBatch(null, play = true)
+        if (selection == null) loadBatch(cursor, play = true)
+        else {
+            paragraphs = buildList {
+                selection.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                    var offset = 0
+                    while (offset < line.length) {
+                        val end = speechSentenceEnd(line, offset)
+                        add(SpokenText(line.substring(offset, end), -1, 0))
+                        offset = end
+                    }
+                }
+            }
+            playCurrent()
+        }
     }
 
     fun pause() {

@@ -32,6 +32,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.material3.Surface
@@ -57,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -370,7 +374,11 @@ private fun DirectoryPage(
         }
     }
     var more by remember { mutableStateOf(false) }
-    BackHandler(selectionMode) { selectionMode = false }
+    fun endSelection() {
+        selected = emptySet()
+        selectionMode = false
+    }
+    BackHandler(selectionMode) { endSelection() }
     val chosen = if (selectionMode && page.details.downloadsAllowed) selectedChapters(downloadable, selected) else null
     val haptic = LocalHapticFeedback.current
     val motion = LocalMotion.current
@@ -391,7 +399,7 @@ private fun DirectoryPage(
                     }
                 }
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (!selectionMode) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (downloadable.isNotEmpty() || latest != null) Button(onClick = openLatest) {
                     Text(if (latest != null) "续读" else "阅读")
                 }
@@ -409,9 +417,11 @@ private fun DirectoryPage(
                     DropdownMenu(more, { more = false }) {
                         DropdownMenuItem(text = { Text("下载全部") }, enabled = page.details.downloadsAllowed,
                             onClick = { more = false; download(emptyList()) })
-                        DropdownMenuItem(text = { Text(if (selectionMode) "结束选择" else "选择章节") },
-                            enabled = selectionMode || page.details.downloadsAllowed && downloadable.isNotEmpty(),
-                            onClick = { more = false; selectionMode = !selectionMode })
+                        DropdownMenuItem(text = { Text("导出与分享") }, enabled = page.details.downloadsAllowed,
+                            onClick = { more = false; model.exports.open(page.ref.path, page) })
+                        DropdownMenuItem(text = { Text("选择章节") },
+                            enabled = page.details.downloadsAllowed && downloadable.isNotEmpty(),
+                            onClick = { more = false; selectionMode = true })
                         if (page.file != null) DropdownMenuItem(text = { Text("阅读本页") },
                             onClick = { more = false; readPage() })
                         DropdownMenuItem(text = { Text("原网页") }, onClick = { more = false; openOriginal() })
@@ -423,7 +433,7 @@ private fun DirectoryPage(
         }
     }
     val directoryFilter: @Composable () -> Unit = {
-        if (selectionMode) TextButton(onClick = { selectionMode = false }) { Text("结束选择") }
+        if (selectionMode) SectionTitle("选择章节", "结束选择", ::endSelection)
         else SectionTitle("目录", "在此目录搜索", search)
         if (page.chapters.size >= 8) OutlinedTextField(
             filter, { filter = it }, modifier = Modifier.fillMaxWidth().horizontalControl(), singleLine = true,
@@ -437,9 +447,17 @@ private fun DirectoryPage(
     }
 
     Column(Modifier.fillMaxSize().swipeBack(!selectionMode)) {
-        Toolbar(if (selectionMode) "已选 ${selected.size} 项" else title, if (selectionMode) ({ selectionMode = false }) else back) {
-            if (selectionMode) TextButton(onClick = { chosen?.let(download) }, enabled = chosen != null) {
-                Text("下载所选")
+        Toolbar(if (selectionMode) "已选 ${chosen?.size ?: 0} 项" else title, if (selectionMode) ::endSelection else back) {
+            if (selectionMode) {
+                val compact = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.width.toDp() < 360.dp || fontScale > 1.15f
+                }
+                TextButton(onClick = { chosen?.let { model.exports.open(page.ref.path, page, it) } }, enabled = chosen != null) {
+                    Text(if (compact) "导出" else "导出所选")
+                }
+                TextButton(onClick = { chosen?.let(download) }, enabled = chosen != null) {
+                    Text(if (compact) "下载" else "下载所选")
+                }
             } else {
                 IconAction(Glyph.REFRESH, "内容来源与刷新", enabled = progress == null, action = refresh)
                 IconAction(Glyph.LINK, "分享原文") { shareText(context, page.ref.original, "分享文献") }
@@ -460,12 +478,19 @@ private fun DirectoryPage(
                             if (format != null) {
                                 EntryRow(chapter.title, "$format，在浏览器打开", Glyph.LINK) { openChapter(chapter) }
                             } else if (selectionMode) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = chapter.ref.key in selected, onCheckedChange = { checked ->
-                                        selected = if (checked) selected + chapter.ref.key else selected - chapter.ref.key
-                                    })
-                                    Box(Modifier.weight(1f)) {
-                                        EntryRow(chapter.title) { openChapter(chapter) }
+                                val checked = chapter.ref.key in selected
+                                Surface(color = if (checked) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                    shape = MaterialTheme.shapes.small) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(Modifier.weight(1f).toggleable(checked, role = Role.Checkbox) { value ->
+                                            selected = if (value) selected + chapter.ref.key else selected - chapter.ref.key
+                                        }.heightIn(min = 58.dp).padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Checkbox(checked, onCheckedChange = null)
+                                            Text(chapter.title, style = MaterialTheme.typography.titleMedium)
+                                        }
+                                        IconAction(Glyph.NEXT, "打开${chapter.title}") { openChapter(chapter) }
                                     }
                                 }
                             } else if (chapter == lastChapter) {

@@ -114,13 +114,18 @@ internal fun OriginalPageScreen(address: String, back: () -> Unit, notice: (Stri
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Toolbar(host.ifBlank { stringResource(R.string.original_page_title) }, ::backPage) {
             if (initial != null) IconAction(Glyph.REFRESH, stringResource(R.string.original_page_reload), action = ::reload)
-            TextButton(onClick = ::browser, enabled = addressed != null) { Text(browserLabel) }
+            IconAction(Glyph.LINK, browserLabel, enabled = addressed != null, action = ::browser)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (!rendererGone && initial != null) {
                 AndroidView(
                     factory = { pageContext ->
                         WebView(pageContext).apply {
+                            // Legacy fixed-width tables and scans can extend past a phone viewport.
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
                             settings.javaScriptEnabled = false
                             settings.domStorageEnabled = false
                             settings.allowFileAccess = false

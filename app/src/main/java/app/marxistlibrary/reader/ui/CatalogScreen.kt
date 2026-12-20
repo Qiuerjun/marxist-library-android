@@ -147,7 +147,8 @@ internal fun CatalogScreen(
             val browseWidth = if (split) maxWidth - rail else maxWidth
             val labelWidth = with(LocalDensity.current) { MaterialTheme.typography.titleMedium.fontSize.toDp() }
             val hint = if ((if (split) rail else maxWidth) - inset * 2 < labelWidth * 11 + 60.dp) "搜索文库与离线正文" else "搜索作者、作品与离线正文"
-            val columns = ((browseWidth - inset * 2 + 10.dp) / (68.dp + labelWidth * 5)).toInt().coerceIn(1, 4)
+            val cellWidth = if (group == "作者") 68.dp + labelWidth * 5 else 62.dp + labelWidth * 7
+            val columns = ((browseWidth - inset * 2 + 10.dp) / cellWidth).toInt().coerceIn(1, 4)
             val rows = remember(shown, columns) { shown.chunked(columns) }
             val padding = PaddingValues(start = inset, end = inset, top = 6.dp, bottom = 28.dp)
             val spacing = Arrangement.spacedBy(8.dp)
@@ -322,7 +323,7 @@ private fun Featured(
                     }
                 }
                 if (info != null && info.context.isNotBlank()) {
-                    Text(info.context, style = MaterialTheme.typography.bodyMedium,
+                    Text(info.context, style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading),
                         maxLines = if (info.chapter) 2 else 1, overflow = TextOverflow.Ellipsis,
                         color = if (info.chapter) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                 }

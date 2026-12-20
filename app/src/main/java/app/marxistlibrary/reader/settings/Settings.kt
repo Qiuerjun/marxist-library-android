@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
@@ -104,7 +105,12 @@ data class ReadingSettings(
     val wifiOnly: Boolean = false,
     val useSystemProxy: Boolean = false,
     val autoRefresh: Boolean = false,
+    val checkApp: Boolean = false,
+    val checkWifi: Boolean = false,
+    val checkedAt: Long = 0,
+    val ignoredVersion: String = "",
     val lastUpdate: String = "",
+    val librarySelection: Boolean = false,
     val speechRate: Int = 100,
     val pdf: PdfSettings = PdfSettings()
 )
@@ -138,7 +144,14 @@ class Settings(context: Context) {
     private val wifiOnly = booleanPreferencesKey("wifi_only")
     private val useSystemProxy = booleanPreferencesKey("use_system_proxy")
     private val autoRefresh = booleanPreferencesKey("auto_refresh")
+    private val checkApp = booleanPreferencesKey("check_app")
+    private val checkWifi = booleanPreferencesKey("check_app_wifi")
+    private val checkedAt = longPreferencesKey("app_checked_at")
+    private val ignoredVersion = stringPreferencesKey("ignored_version")
+    private val exportDefaults = stringPreferencesKey("export_defaults")
     private val lastUpdate = stringPreferencesKey("last_update")
+    private val librarySelection = booleanPreferencesKey("library_selection")
+    private val printStyle = stringPreferencesKey("excerpt_print_style")
     private val speechRate = intPreferencesKey("speech_rate")
     private val shelfGrid = booleanPreferencesKey("shelf_grid")
     private val pdfMode = stringPreferencesKey("pdf_reading_mode")
@@ -176,7 +189,12 @@ class Settings(context: Context) {
             wifiOnly = saved[wifiOnly] ?: false,
             useSystemProxy = saved[useSystemProxy] ?: false,
             autoRefresh = saved[autoRefresh] ?: false,
+            checkApp = saved[checkApp] ?: false,
+            checkWifi = saved[checkWifi] ?: false,
+            checkedAt = saved[checkedAt] ?: 0,
+            ignoredVersion = saved[ignoredVersion].orEmpty(),
             lastUpdate = saved[lastUpdate].orEmpty(),
+            librarySelection = saved[librarySelection] ?: false,
             speechRate = (saved[speechRate] ?: 100).coerceIn(65, 160),
             pdf = PdfSettings(
                 PdfReadingMode.entries.firstOrNull { it.name == saved[pdfMode] } ?: PdfReadingMode.CONTINUOUS,
@@ -190,6 +208,12 @@ class Settings(context: Context) {
     suspend fun gridView(value: Boolean) = save(shelfGrid, value)
 
     suspend fun current() = values.first()
+    suspend fun checkApp(value: Boolean) = save(checkApp, value)
+    suspend fun checkWifi(value: Boolean) = save(checkWifi, value)
+    suspend fun checkedAt(value: Long) = save(checkedAt, value)
+    suspend fun ignoreVersion(value: String) = save(ignoredVersion, value)
+    internal suspend fun exportDefaults() = store.data.first()[exportDefaults]
+    internal suspend fun exportDefaults(value: String) = save(exportDefaults, value)
     internal val indexVersion = store.data.map { it[offlineIndexRevision] ?: 0 }
     internal suspend fun indexRevision() = indexVersion.first()
     internal suspend fun indexRevision(value: Int) = save(offlineIndexRevision, value)
@@ -247,6 +271,15 @@ class Settings(context: Context) {
     suspend fun useSystemProxy(value: Boolean) = save(useSystemProxy, value)
     suspend fun autoRefresh(value: Boolean) = save(autoRefresh, value)
     suspend fun lastUpdate(value: String) = save(lastUpdate, value)
+    internal suspend fun setupSelection(context: Context) {
+        if (store.data.first()[librarySelection] != null) return
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        store.edit { if (it[librarySelection] == null) it[librarySelection] = info.firstInstallTime == info.lastUpdateTime }
+    }
+
+    suspend fun librarySelection(value: Boolean) = save(librarySelection, value)
+    internal suspend fun printStyle() = store.data.first()[printStyle]
+    internal suspend fun printStyle(value: String) = save(printStyle, value)
     suspend fun speechRate(value: Int) = save(speechRate, value.coerceIn(65, 160))
 
     suspend fun pdf(value: PdfSettings) {

@@ -168,6 +168,31 @@ internal class PdfWeb(
         }
     }
 
+    internal var onExcerpt: ((String?) -> Unit)? = null
+
+    override fun startActionMode(callback: android.view.ActionMode.Callback, type: Int): android.view.ActionMode? {
+        val mode = super.startActionMode(callback, type)
+        if (type == android.view.ActionMode.TYPE_FLOATING && mode != null && onExcerpt != null) {
+            mode.menu.add("制作书摘").setOnMenuItemClickListener {
+                evaluateJavascript("""(function(){
+                    var s = window.getSelection();
+                    if (!s.rangeCount || !s.anchorNode.parentElement.closest('.textLayer')) return {};
+                    var text = s.toString().trim();
+                    return {value: text.length > 30000 ? null : text};
+                })()""") { raw ->
+                    if (!closed) {
+                        val value = json(raw)
+                        if (value != null && value.has("value") && value.isNull("value")) onExcerpt?.invoke(null)
+                        else onExcerpt?.invoke(value?.optString("value").orEmpty())
+                        mode.finish()
+                    }
+                }
+                true
+            }
+        }
+        return mode
+    }
+
     suspend fun capture(): PdfPosition? = position(json(ask("window.archivePdf.location()")))
 
     suspend fun dismiss(): Boolean = ask("window.archivePdf.dismiss()") == "true"

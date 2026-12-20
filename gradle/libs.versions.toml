@@ -1,4 +1,5 @@
 [versions]
+qrcodegen = "1.8.0"
 agp = "9.5.2"
 kotlin = "2.4.21"
 ksp = "2.3.14"
@@ -28,6 +29,7 @@ kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", versi
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 
 [libraries]
+qrcodegen = { module = "io.nayuki:qrcodegen", version.ref = "qrcodegen" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose" }
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 compose-material = { module = "androidx.compose.material3:material3" }

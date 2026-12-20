@@ -171,6 +171,7 @@ class Archive(
         forDownload: Boolean = false,
         network: Network? = null,
         selectedSource: String? = null,
+        localOnly: Boolean = false,
         progress: (ArchiveProgress) -> Unit = {}
     ): OpenPage = withContext(Dispatchers.IO) {
         progress(ArchiveProgress(ArchiveStage.CACHE))
@@ -183,6 +184,7 @@ class Archive(
                 if (forDownload && !cached.details.downloadsAllowed) throw ArchiveProblem(ConnectionIssue.REJECTED)
                 return@withLock cached
             }
+            if (localOnly) throw ArchiveProblem(ConnectionIssue.OFFLINE)
             val onlinePreview = selectedSource != null && cached != null &&
                 (cached.downloaded || dao.isCacheProtected(ref.path))
             val page = try {

@@ -3,6 +3,8 @@ package app.marxistlibrary.reader.ui
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -182,14 +184,12 @@ fun SettingsScreen(
                     EntryRow("阅读排版", "${prefs.appearance.label}，${prefs.font.label} ${prefs.fontSize} sp", Glyph.TYPE) {
                         section("阅读排版")
                     }
-                    PreferenceRow("本机搜索历史", "保留 10 条，关闭清空", icon = Glyph.CLOCK) {
-                        Switch(history.first, { value -> model.action { model.settings.keepSearches(value) } })
-                    }
+                    SettingSwitch(history.first, "本机搜索历史", "保留最近 10 条搜索，关闭后清空", icon = Glyph.CLOCK) { value -> model.action { model.settings.keepSearches(value) } }
                 }
                 SettingsHeading("文库与数据")
                 SettingsGroup {
                     EntryRow("内容来源", if (prefs.fixedSource.isEmpty()) "自动选源" else "固定镜像", Glyph.LINK) { section("内容来源") }
-                    EntryRow("网络与存储", "下载、自动更新与缓存", Glyph.DOWNLOAD) { section("网络与存储") }
+                    EntryRow("网络与存储", "下载限制、文库检查与缓存", Glyph.DOWNLOAD) { section("网络与存储") }
                     EntryRow("备份与导出", "书架、阅读记录与笔记", Glyph.NOTES) { section("备份与导出") }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -243,15 +243,9 @@ fun SettingsScreen(
             }
             if (page == "网络与存储") item("network") {
                 SettingsGroup {
-                    PreferenceRow("仅 Wi-Fi 下载", "限制后台下载使用的网络") {
-                        Switch(prefs.wifiOnly, { value -> model.action { model.downloads.setWifiOnly(value) } })
-                    }
-                    PreferenceRow("使用系统代理", "允许系统代理连接公开镜像，镜像域名可由代理解析") {
-                        Switch(prefs.useSystemProxy, { value -> model.action { model.settings.useSystemProxy(value) } })
-                    }
-                    PreferenceRow("定时检查文库更新", "联网时每天尝试刷新站方 RSS") {
-                        Switch(prefs.autoRefresh, { value -> model.action { model.app.setPeriodicRefresh(value) } })
-                    }
+                    SettingSwitch(prefs.wifiOnly, "仅 Wi-Fi 下载", "限制后台下载使用的网络") { value -> model.action { model.downloads.setWifiOnly(value) } }
+                    SettingSwitch(prefs.useSystemProxy, "使用系统代理", "通过系统代理访问公开镜像，域名可由代理解析") { value -> model.action { model.settings.useSystemProxy(value) } }
+                    SettingSwitch(prefs.autoRefresh, "定时检查文库更新", "联网时每天尝试刷新站方 RSS") { value -> model.action { model.app.setPeriodicRefresh(value) } }
                     val usage = storage
                     fun size(bytes: Long) = android.text.format.Formatter.formatShortFileSize(context, bytes)
                     val details = usage?.let {
@@ -305,12 +299,21 @@ fun SettingsScreen(
                 }
             }
             if (page == "关于") item("about") {
-                SettingsGroup {
-                    AboutSection(
-                        version = model.appUpdates.currentVersion,
-                        openDocument = { aboutDocument = it },
-                        checkUpdates = { showAppUpdate = true }
-                    )
+                AboutSection(
+                    version = model.appUpdates.currentVersion,
+                    openDocument = { aboutDocument = it },
+                    checkUpdates = { showAppUpdate = true }
+                ) {
+                    SettingSwitch(prefs.checkApp, "自动检查应用更新", "每天最多检查一次。发现新版本时提醒，不自动下载") { value -> model.action { model.settings.checkApp(value) } }
+                    if (prefs.checkApp) {
+                        SettingSwitch(prefs.checkWifi, "仅在 Wi-Fi 下自动检查", "手动检查不受限制") { value -> model.action { model.settings.checkWifi(value) } }
+                        if (prefs.checkedAt > 0) Text("上次尝试检查　" +
+                            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                .format(java.util.Date(prefs.checkedAt)), style = MaterialTheme.typography.bodySmall)
+                        if (prefs.ignoredVersion.isNotBlank()) TextButton(onClick = {
+                            model.action { model.settings.ignoreVersion("") }
+                        }) { Text("恢复提醒 ${prefs.ignoredVersion}") }
+                    }
                 }
             }
         }
@@ -351,7 +354,16 @@ fun SettingsScreen(
         var input by rememberSaveable { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { opening = false }, title = { Text("打开文库链接") },
-            text = { OutlinedTextField(input, { input = it.take(3_000) }, label = { Text("链接地址") }, singleLine = true) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(input, { input = it.take(3_000) }, label = { Text("链接地址") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+                        trailingIcon = { if (input.isNotEmpty()) IconAction(Glyph.CLOSE, "清空链接") { input = "" } },
+                        minLines = 2, maxLines = 4)
+                    Text("可粘贴中文文库主站或已添加镜像的链接。", Modifier.padding(top = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
             confirmButton = { TextButton(onClick = {
                 model.action {
                     val ref = model.mirrors.fromSharedText(input)
@@ -369,8 +381,17 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { backup = null }, title = { Text("恢复书架") },
             text = {
-                Text("备份含 ${incoming.favorites.size} 条收藏、${incoming.bookmarks.size} 条书签和 ${incoming.positions.size} 条阅读进度。同一条记录采用较新的内容。",
-                    Modifier.verticalScroll(rememberScrollState()))
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("收藏" to incoming.favorites.size, "书签与笔记" to incoming.bookmarks.size,
+                        "阅读进度" to incoming.positions.size).forEach { (name, count) ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(name, style = MaterialTheme.typography.bodyLarge)
+                            Text("$count 条", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
+                    Text("合并会保留本机其他记录，重复的记录只保留较新的一份。",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             },
             confirmButton = { TextButton(onClick = {
                 backup = null
@@ -391,10 +412,10 @@ private fun SourceDialog(dismiss: () -> Unit, submit: (String, String, Boolean) 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(title, { title = it.take(60) }, label = { Text("显示名称") }, singleLine = true)
-                OutlinedTextField(url, { url = it.take(600) }, label = { Text("HTTPS 基地址") }, singleLine = true)
-                PreferenceRow("信任局域网地址", "仅适用于此镜像，使用 HTTPS 直连") {
-                    Switch(local, { local = it })
-                }
+                OutlinedTextField(url, { url = it.take(600) }, label = { Text("镜像地址") }, placeholder = { Text("https://example.org/") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
+                    singleLine = true)
+                SettingSwitch(local, "信任局域网地址", "仅适用于此镜像，使用 HTTPS 直连") { local = it }
             }
         },
         confirmButton = { TextButton(onClick = { submit(title, url, local) }, enabled = url.isNotBlank()) { Text("检测并添加") } },
@@ -435,9 +456,8 @@ private fun MirrorOption(
         RadioButton(selected, choose)
     }
     if (source.custom) {
-        PreferenceRow("信任局域网地址", "仅适用于此镜像，使用 HTTPS 直连") {
-            Switch(source.allowLocalNetwork, allowLocalNetwork, enabled = status != ProbeStatus.CHECKING)
-        }
+        SettingSwitch(source.allowLocalNetwork, "信任局域网地址", "仅适用于此镜像，使用 HTTPS 直连",
+            enabled = status != ProbeStatus.CHECKING, change = allowLocalNetwork)
     }
 }
 
@@ -474,11 +494,22 @@ private fun MirrorStatus(status: ProbeStatus, label: String, stale: Boolean) {
 }
 
 @Composable
-private fun PreferenceRow(
-    title: String, description: String, icon: Glyph? = null, detail: @Composable (() -> Unit)? = null,
-    actions: @Composable () -> Unit
+private fun SettingSwitch(
+    value: Boolean, title: String, description: String, icon: Glyph? = null,
+    enabled: Boolean = true, change: (Boolean) -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(horizontal = if (icon != null) 12.dp else 4.dp,
+    PreferenceRow(title, description, icon = icon,
+        modifier = Modifier.toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = change)) {
+        Switch(value, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+@Composable
+private fun PreferenceRow(
+    title: String, description: String, modifier: Modifier = Modifier, icon: Glyph? = null,
+    detail: @Composable (() -> Unit)? = null, actions: @Composable () -> Unit
+) {
+    Row(modifier.fillMaxWidth().heightIn(min = 66.dp).padding(horizontal = if (icon != null) 12.dp else 8.dp,
         vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
             GlyphIcon(icon, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -495,13 +526,13 @@ private fun PreferenceRow(
 }
 
 @Composable
-private fun SettingsHeading(label: String) {
+internal fun SettingsHeading(label: String) {
     Text(label, Modifier.padding(start = 4.dp, top = 12.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
         Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp), content = content)
     }
@@ -515,16 +546,12 @@ private fun AppAppearance(model: LibraryModel, prefs: ReadingSettings) {
         LibraryTabs(DisplayMode.entries.map { it.label }, prefs.display.label) { label ->
             model.action { model.settings.display(DisplayMode.entries.first { it.label == label }) }
         }
-        PreferenceRow("增强对比度", "加深文字与控件的明暗差别") {
-            Switch(prefs.contrast, { model.action { model.settings.contrast(it) } })
-        }
+        SettingSwitch(prefs.contrast, "增强对比度", "加深文字与控件的明暗差别") { model.action { model.settings.contrast(it) } }
     }
     SettingsHeading("主题颜色")
     SettingsGroup {
         if (Build.VERSION.SDK_INT >= 31) {
-            PreferenceRow("壁纸取色", "使用系统动态配色，保留阅读纸张") {
-                Switch(dynamic, { model.action { model.settings.dynamic(it) } })
-            }
+            SettingSwitch(dynamic, "壁纸取色", "使用系统动态配色，保留阅读纸张") { model.action { model.settings.dynamic(it) } }
         }
         Accent.entries.chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
@@ -628,18 +655,17 @@ fun TypographyOptions(model: LibraryModel, preferences: ReadingSettings) {
     SliderSetting("行距", preferences.lineHeight, 130..230, "%") { model.action { model.settings.lineHeight(it) } }
     SliderSetting("段距", preferences.paragraphSpacing, 25..140, "%") { model.action { model.settings.paragraphSpacing(it) } }
     SliderSetting("页边距", preferences.margin, 10..42, "dp") { model.action { model.settings.margin(it) } }
-    PreferenceRow("点按两侧翻屏", if (preferences.paged) "轻点正文左侧翻到上一页、右侧翻到下一页" else "轻点正文左侧向前、右侧向后，保留一行上下文") {
-        Switch(preferences.tapEdges, { value -> model.action { model.settings.tapEdges(value) } })
+    SettingsHeading("文字选择")
+    LibraryTabs(listOf("文库菜单", "系统菜单"), if (preferences.librarySelection) "文库菜单" else "系统菜单") {
+        model.action { model.settings.librarySelection(it == "文库菜单") }
     }
-    PreferenceRow("上滑隐藏工具栏", "向上滑动阅读时自动收起，轻点正文中间恢复") {
-        Switch(preferences.autoHideTools, { value -> model.action { model.settings.autoHideTools(value) } })
-    }
-    PreferenceRow("首行缩进", "正文段落缩进两个字") {
-        Switch(preferences.firstLineIndent, { value -> model.action { model.settings.firstLineIndent(value) } })
-    }
-    PreferenceRow("沉浸阅读信息", "收起工具栏后显示时间、进度和电量") {
-        Switch(preferences.showStatus, { value -> model.action { model.settings.showStatus(value) } })
-    }
+    Text("长按 HTML 或 EPUB 正文选取文字。文库菜单可临时切换到系统菜单。",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    SettingsHeading("阅读操作")
+    SettingSwitch(preferences.tapEdges, "点按两侧翻屏", if (preferences.paged) "轻点正文左侧翻到上一页、右侧翻到下一页" else "轻点正文左侧向前、右侧向后，保留一行上下文") { value -> model.action { model.settings.tapEdges(value) } }
+    SettingSwitch(preferences.autoHideTools, "上滑隐藏工具栏", "向上滑动阅读时自动收起，轻点正文中间恢复") { value -> model.action { model.settings.autoHideTools(value) } }
+    SettingSwitch(preferences.firstLineIndent, "首行缩进", "正文段落缩进两个字") { value -> model.action { model.settings.firstLineIndent(value) } }
+    SettingSwitch(preferences.showStatus, "沉浸阅读信息", "收起工具栏后显示时间、进度和电量") { value -> model.action { model.settings.showStatus(value) } }
     Text("大屏行宽", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyLarge)
     Row(Modifier.horizontalControl().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ReadingWidth.entries.forEach { width ->

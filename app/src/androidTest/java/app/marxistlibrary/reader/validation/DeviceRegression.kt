@@ -13,6 +13,9 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +26,13 @@ import androidx.room.Room
 import androidx.webkit.WebViewCompat
 import androidx.work.WorkManager
 import app.marxistlibrary.reader.CatalogEntry
+import app.marxistlibrary.reader.Bookmark
+import app.marxistlibrary.reader.catalog.Chapter
+import app.marxistlibrary.reader.catalog.Illustration
+import app.marxistlibrary.reader.catalog.OpenPage
+import app.marxistlibrary.reader.catalog.PageDetails
+import app.marxistlibrary.reader.export.*
+import app.marxistlibrary.reader.excerpt.*
 import app.marxistlibrary.reader.IndexCatalogTitles
 import app.marxistlibrary.reader.DirectoryLink
 import app.marxistlibrary.reader.DownloadItem
@@ -40,8 +50,10 @@ import app.marxistlibrary.reader.catalog.SeedCatalog
 import app.marxistlibrary.reader.catalog.PageFormat
 import app.marxistlibrary.reader.reader.EpubBook
 import app.marxistlibrary.reader.reader.IsolatedPdfBook
+import app.marxistlibrary.reader.reader.LibrarySelectionMode
 import app.marxistlibrary.reader.reader.ReaderWeb
 import app.marxistlibrary.reader.search.ChineseText
+import app.marxistlibrary.reader.settings.PdfReadingMode
 import app.marxistlibrary.reader.settings.ReadingSettings
 import app.marxistlibrary.reader.ui.CoverImages
 import app.marxistlibrary.reader.ui.readerColors
@@ -91,6 +103,8 @@ class DeviceRegression : Instrumentation() {
             "Wi-Fi constraint change keeps saved files" to ::wifiChange,
             "Selected mirror preserves offline revision" to ::mirrorPreview,
             "EPUB search and chapter anchor" to ::epubSearch,
+            "Excerpt templates, pagination and PNG sharing" to ::excerptImages,
+            "Offline Word, PDF, EPUB, Markdown, TXT and ZIP with image and private notes" to ::exportDocuments,
             "EPUB 2 and EPUB 3 nested contents" to { epubContents() },
             "Bottom bar drag and pager preserve search state" to ::tabNavigation,
             "Shelf sorting and chapter completion labels" to ::shelfSorting,
@@ -123,6 +137,138 @@ class DeviceRegression : Instrumentation() {
             putString("stream", "\n" + report.joinToString("\n") + "\n$passed / ${cases.size} passed\n")
         })
     }
+
+    private suspend fun excerptImages() {
+        val text = "国家问题，现在无论在理论方面或在实践方面，都具有特别重大的意义。"
+        val item = Excerpt(text, "国家与革命", "列宁", "第一版序言",
+            "https://www.marxists.org/chinese/lenin/191708-09/01.htm", "私有记录")
+        val style = PrintStyle(qr = true)
+        for (binding in Binding.entries) {
+            val proof = PrintPages(targetContext, item, style.binding(binding), Personal(focus = "国家问题"))
+            check(proof.count == 1)
+            val bitmap = proof.draw(0, 540)
+            check(bitmap.width == 540 && bitmap.height >= 540)
+            bitmap.recycle()
+        }
+        val pages = PrintPages(targetContext, item.copy(text = (text + "\n").repeat(9)),
+            style.copy(ratio = Ratio.SQUARE), Personal(note = "批注"))
+        check(pages.count > 2)
+        val output = requireNotNull(pages.output(targetContext, true, null) {})
+        val clips = requireNotNull(output.clipData)
+        check(output.action == Intent.ACTION_SEND_MULTIPLE && clips.itemCount == pages.count)
+        repeat(clips.itemCount) { i ->
+            val uri = clips.getItemAt(i).uri
+            targetContext.contentResolver.openInputStream(uri)!!.use {
+                val image = android.graphics.BitmapFactory.decodeStream(it)
+                check(image.width == 1080 && image.height == 1080)
+                image.recycle()
+            }
+            targetContext.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    private suspend fun exportDocuments() {
+        val app = targetContext.applicationContext as LibraryApp
+        val folder = File(app.cacheDir, "exports/test-${UUID.randomUUID()}").apply { check(mkdirs()) }
+        val dao = app.database.library()
+        val base = "/chinese/fixtures/${UUID.randomUUID()}"
+        val path = "$base/01.htm"
+        val second = "$base/02.htm"
+        val root = ArchiveRef("$base/index.htm")
+        val chapters = listOf(Chapter(ArchiveRef(path), "第一章"), Chapter(ArchiveRef(second), "第二章"))
+        val meta = PageDetails(chapters = chapters)
+        val now = System.currentTimeMillis()
+        val image = Illustration("$base/pic.png", digest(base), "png", "图一")
+        val html = "<table><tr><td><b>散排正文</b><br>重要正文<br>署名</td></tr></table>" +
+            "<img alt='图一' src='/image/${image.key}.png'>" + "<p>分页检查正文</p>".repeat(42)
+        val first = app.archive.files.putBody("<!--$path-->" + html)
+        val last = app.archive.files.putBody("<!--$second--><p>另一篇文献末尾</p>")
+        val bookmark = Bookmark(UUID.randomUUID().toString(), root.path, path, "标题",
+            first, "p1", "", 0, "高亮片段", "不应泄露的笔记", now)
+        val page = OpenPage(root, "测试文集", PageFormat.DIRECTORY, meta)
+        val plan = ExportPlan(page, BookInfo(page.title, "作者"), chapters, setOf(0, 1), ExportOptions(), setOf(path, second))
+        try {
+            val pic = app.archive.files.image(image.key, "png")
+            pic.parentFile?.mkdirs()
+            val bitmap = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.RED)
+            pic.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            bitmap.recycle()
+            val details = kotlinx.serialization.json.Json.encodeToString(PageDetails(illustrations = listOf(image), markupVersion = 2))
+            dao.putPage(SavedPage(path, "第一章", "ARTICLE", first, details, "", null, null, now, now, 100))
+            dao.putPage(SavedPage(second, "第二章", "ARTICLE", last, "{}", "", null, null, now, now, 100))
+            dao.putBookmark(bookmark)
+            suspend fun create(options: ExportOptions): File {
+                val chosen = plan.copy(options = options)
+                val result = ExportTask(app, chosen, folder) {}.generate(File(folder, chosen.filename))
+                check(result.count == 2 && result.file.length() > 0 && result.warnings.isEmpty())
+                val uri = androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".files", result.file)
+                check(app.contentResolver.openInputStream(uri)?.use { it.read() } != -1)
+                return result.file
+            }
+            val text = create(ExportOptions(format = Format.TEXT)).readText()
+            check("重要正文" in text && "另一篇文献末尾" in text && "不应泄露" !in text)
+            check("不应泄露" in create(ExportOptions(format = Format.MARKDOWN, notes = true)).readText())
+            val pdf = create(ExportOptions(format = Format.PDF))
+            val reader = IsolatedPdfBook(targetContext)
+            try {
+                reader.open(pdf)
+                check(reader.count >= 3)
+                reader.render(1).recycle()
+            } finally {
+                reader.close()
+            }
+            val epub = EpubBook.open(create(ExportOptions(format = Format.EPUB)))
+            check(epub.chapters.size == 2 && "重要正文" in epub.page(0).html && epub.page(0).images.isNotEmpty())
+            check("另一篇文献末尾" in epub.page(1).html)
+            java.util.zip.ZipFile(create(ExportOptions())).use { doc ->
+                check(doc.getEntry("word/media/img0.png") != null)
+                val xml = doc.getInputStream(doc.getEntry("word/document.xml")).bufferedReader().use { it.readText() }
+                check("重要正文" in xml && "不应泄露" !in xml)
+                javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+                    .newDocumentBuilder().parse(xml.byteInputStream())
+            }
+            java.util.zip.ZipFile(create(ExportOptions(format = Format.TEXT, zip = true, inner = "相同"))).use { zip ->
+                check(zip.size() == 2 && zip.getEntry("相同.txt") != null && zip.getEntry("相同 (2).txt") != null)
+            }
+            val blocked = plan.copy(page = page.copy(details = meta.copy(downloadsAllowed = false)))
+            check(runCatching { ExportTask(app, blocked, folder) {}.generate(File(folder, "blocked")) }.isFailure)
+            val selected = plan.copy(selected = setOf(1), options = ExportOptions(format = Format.TEXT))
+            val excerpt = ExportTask(app, selected, folder) {}.generate(File(folder, "excerpt.txt"))
+            check("另一篇文献末尾" in excerpt.file.readText() && "重要正文" !in excerpt.file.readText())
+            val missing = plan.copy(choices = listOf(Chapter(ArchiveRef("$base/missing.htm"), "缺章")), selected = setOf(0))
+            check(runCatching { ExportTask(app, missing, folder) {}.generate(File(folder, "missing")) }.isFailure)
+            val original = plan.copy(page = page.copy(format = PageFormat.PDF, file = pdf),
+                options = ExportOptions(format = Format.ORIGINAL))
+            val copy = ExportTask(app, original, folder) {}.generate(File(folder, "original.pdf"))
+            check(copy.file.readBytes().contentEquals(pdf.readBytes()))
+            val volume = "$base/volume.htm"
+            val volumeBody = app.archive.files.putBody("<p>$volume</p>")
+            try {
+                val volumeData = kotlinx.serialization.json.Json.encodeToString(meta.copy(markupVersion = 2))
+                dao.putPage(SavedPage(volume, "第一卷", "DIRECTORY", volumeBody, volumeData, "", null, null, now, now, 100))
+                val nested = plan.copy(nested = true, selected = setOf(0, 1),
+                    choices = listOf(Chapter(ArchiveRef(volume), "第一卷"), chapters.first()),
+                    options = ExportOptions(format = Format.TEXT, zip = true))
+                val packed = ExportTask(app, nested, folder) {}.generate(File(folder, "nested.zip"))
+                java.util.zip.ZipFile(packed.file).use { zip ->
+                    check(zip.size() == 2 && zip.entries().asSequence().all { it.name.startsWith("第一卷/") })
+                }
+            } finally {
+                dao.removePage(volume, volumeBody)
+                app.archive.files.body(volumeBody).delete()
+            }
+        } finally {
+            dao.removeBookmark(bookmark.id)
+            dao.removePage(path, first)
+            dao.removePage(second, last)
+            app.archive.files.body(first).delete()
+            app.archive.files.body(last).delete()
+            app.archive.files.image(image.key, "png").delete()
+            folder.deleteRecursively()
+        }
+    }
+
 
     private suspend fun coverImages() {
         val cache = CoverImages()
@@ -488,6 +634,22 @@ class DeviceRegression : Instrumentation() {
             swipe(left, y, right, y)
             awaitControl("常用作者", text = true)
             delay(600)
+            // Hardware typing must not bring the retained home page into view behind the sheet.
+            tap(settledResult("筛选"))
+            tap(settledResult("按作者"))
+            tap(settledResult("作者名"))
+            ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand("input text zzzz")).use { it.readBytes() }
+            settledResult("没有匹配的作者")
+            val beforeClear = awaitControl("返回")
+            tap(awaitControl("清空筛选词"))
+            settledResult("全部作者")
+            val afterClear = awaitControl("返回")
+            check(kotlin.math.abs(beforeClear.top - afterClear.top) < 5) {
+                "Clearing the filter moved the back button: $beforeClear to $afterClear"
+            }
+            tap(afterClear)
+            tap(settledResult("查看结果"))
+            settledResult("常用作者")
             tap(awaitControl("马克思", text = true))
             val clear = awaitControl("清空搜索")
             swipe(left, clear.centerY(), right, clear.centerY())
@@ -550,7 +712,8 @@ class DeviceRegression : Instrumentation() {
         val dao = (targetContext.applicationContext as LibraryApp).database.library()
         val prefix = "/chinese/fixtures/${UUID.randomUUID()}"
         val paths = listOf("$prefix-a.htm", "$prefix-b.epub")
-        val titles = listOf("B 阅读样本", "A 阅读样本")
+        // Chinese titles may collate before Latin letters and move both samples off screen.
+        val titles = listOf("0002 阅读样本", "0001 阅读样本")
         var activity: Activity? = null
         try {
             val now = System.currentTimeMillis()
@@ -571,18 +734,37 @@ class DeviceRegression : Instrumentation() {
             awaitControl("设置与备份")
             fun firstAppearsBefore(first: Rect, second: Rect) =
                 first.top < second.top || first.top == second.top && first.left < second.left
-            check(firstAppearsBefore(settledResult(titles[0]), awaitControl(titles[1], true)))
-            awaitControl("《B 阅读样本》更多操作")
+            val initialTitle = settledResult(titles[0])
+            check(firstAppearsBefore(initialTitle, awaitControl(titles[1], true)))
+            awaitControl("《${titles[0]}》更多操作")
             tap(awaitControl("排序，当前时间从新到旧"))
             tap(awaitControl("按标题排序", text = true))
             awaitControl("排序，当前按标题排序")
-            check(firstAppearsBefore(settledResult(titles[1]), awaitControl(titles[0], true)))
+            val sortedTitle = settledResult(titles[1])
+            check(firstAppearsBefore(sortedTitle, awaitControl(titles[0], true)))
+            check(sortedTitle.top >= initialTitle.top - 4) { "Title sort left the first cover above the viewport" }
             tap(awaitControl("最近阅读", text = true))
+            // The completion label is also present in Favorites. Wait for the new
+            // section before querying its toolbar, which has a separate sort order.
+            settledResult("今天")
+            if (android.os.Build.VERSION.SDK_INT >= 34) uiAutomation.clearCache()
             awaitControl("本章已读完", text = true)
             tap(awaitControl("排序，当前时间从新到旧"))
             tap(awaitControl("进度从高到低", text = true))
             awaitControl("排序，当前进度从高到低")
-            check(firstAppearsBefore(settledResult("本章已读完"), awaitControl("本篇 35%", true)))
+            val completed = settledResult("本章已读完")
+            if (accessible(uiAutomation.rootInActiveWindow, "本篇 35%", true) != null) {
+                check(firstAppearsBefore(completed, awaitControl("本篇 35%", true)))
+            } else {
+                // Other completed books can fill a cover grid. The lower-progress sample
+                // must then be below the first screen, reachable by scrolling forward.
+                val x = window.width / 2
+                for (page in 1..8) {
+                    swipe(x, bar * 4 / 5, x, bar * 2 / 5, duration = 650)
+                    delay(500)
+                    if (accessible(uiAutomation.rootInActiveWindow, "本篇 35%", true) != null) break
+                }
+            }
             // Repeated shortcuts must keep the shelf selection and the same visible rows.
             val row = settledResult("本篇 35%")
             repeat(2) {
@@ -633,6 +815,14 @@ class DeviceRegression : Instrumentation() {
             tap(settledResult(title))
             awaitControl("书架验证第一章", text = true)
             awaitControl("上次读到这里", text = true)
+            // System back dismisses the naming draft, then the export sheet, in that order.
+            tap(settledResult("下载与更多"))
+            tap(settledResult("导出与分享"))
+            tap(settledResult("标题与文件名"))
+            settledResult("文档标题")
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            settledResult("仅分享链接")
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             tap(settledResult("续读"))
             val reader = awaitReader(activity)
             withTimeout(8_000) {
@@ -685,6 +875,69 @@ class DeviceRegression : Instrumentation() {
         }
     }
 
+    private fun selectionToolbars(web: ReaderWeb) {
+        var bounds: Rect? = null
+        var nativeCount = 0
+        var destroyed = 0
+        var empty = false
+        val callback = object : ActionMode.Callback2() {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                if (mode !is LibrarySelectionMode) {
+                    check(bounds == null) { "Both selection menus are active" }
+                    nativeCount++
+                }
+                menu.add("复制")
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
+            override fun onDestroyActionMode(mode: ActionMode) { destroyed++ }
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                if (!empty) outRect.set(20, 180, 120, 230)
+            }
+        }
+        val original = web.useLibraryMenu
+        val toolbar = web.onToolbar
+        val exploration = web.context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            .isTouchExplorationEnabled
+        fun begin() = checkNotNull(web.startActionMode(callback, ActionMode.TYPE_FLOATING))
+        try {
+            web.onToolbar = { bounds = it }
+            web.useLibraryMenu = true
+            val first = begin()
+            if (!exploration) {
+                check(bounds != null && nativeCount == 0)
+                first.hide(1000)
+                first.invalidateContentRect()
+                check(bounds == null) { "Selection toolbar flashed while dragging" }
+                first.hide(0)
+                check(bounds != null)
+                web.systemToolbar()
+                first.invalidateContentRect()
+            }
+            check(bounds == null && nativeCount == 1)
+            first.finish()
+            check(destroyed == 1)
+            val next = begin()
+            check((bounds != null) == !exploration)
+            next.finish()
+            check(bounds == null)
+            empty = true
+            val before = nativeCount
+            begin().finish()
+            check(nativeCount == before + 1 && bounds == null)
+            empty = false
+            web.useLibraryMenu = false
+            begin().finish()
+            check(nativeCount == before + 2 && bounds == null && destroyed == 4)
+        } finally {
+            web.finishSelection()
+            web.useLibraryMenu = original
+            web.onToolbar = toolbar
+        }
+    }
+
     private suspend fun readerScript() {
         val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val ready = CompletableDeferred<ReaderWeb>()
@@ -725,6 +978,9 @@ class DeviceRegression : Instrumentation() {
                     ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             }
             val view = withTimeout(15_000) { ready.await() }
+            var toolbarCheck: Result<Unit>? = null
+            runOnMainSync { toolbarCheck = runCatching { selectionToolbars(view) } }
+            checkNotNull(toolbarCheck).getOrThrow()
             // Inspect the blocking stylesheet before the first JS typography call.
             check(javascript(view, """
                 !document.documentElement.hasAttribute('data-ready') &&
@@ -813,6 +1069,19 @@ class DeviceRegression : Instrumentation() {
                     selection.removeAllRanges();
                     selection.addRange(range);
                     var saved = reader.selection();
+                    if (!reader.expandSelection('paragraph') || reader.selection().selection !== '𠮷甲𠮷乙甲') return false;
+                    range = document.createRange();
+                    range.setStart(document.getElementById('two').firstChild, 1);
+                    range.setEnd(document.getElementById('two').firstChild, 2);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    if (!reader.expandSelection('sentence') || reader.selection().selection !== '第二段的开头。') return false;
+                    if (!reader.selection(true).cursor || !reader.excerptParagraphs(0).rows.length) return false;
+                    range.selectNodeContents(document.getElementById('long'));
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    var longText = reader.selection();
+                    if (!longText.tooLong && longText.selection.length !== selection.toString().trim().length) return false;
                     selection.removeAllRanges();
                     if (saved.offset !== 4 || saved.selection !== '甲') return false;
                     reader.marks([saved, {anchor:'one', offset:4, selection:'末尾\n\n第二段'}]);
@@ -1165,6 +1434,7 @@ class DeviceRegression : Instrumentation() {
 
     private suspend fun pdfReading(enhanced: Boolean) {
         val app = targetContext.applicationContext as LibraryApp
+        val originalSettings = app.settings.current().pdf
         val dao = app.database.library()
         val path = "/chinese/fixtures/${UUID.randomUUID()}.pdf"
         val checksum = digest(path)
@@ -1184,7 +1454,34 @@ class DeviceRegression : Instrumentation() {
                 while (app.library.mostRecent(path)?.progress != 50) delay(100)
             }
             if (enhanced) {
+                // A reopened sheet may still report its previous screen coordinates.
+                // Use the active window's click actions rather than tapping stale bounds.
+                suspend fun pressOption(label: String) {
+                    settledResult(label)
+                    if (android.os.Build.VERSION.SDK_INT >= 34) uiAutomation.clearCache()
+                    // The text can be a child of the selectable tab or button.
+                    val node = requireNotNull(accessible(uiAutomation.rootInActiveWindow, label, text = true))
+                    val target = generateSequence(node) { it.parent }.first { it.isClickable }
+                    check(target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Cannot activate $label" }
+                    waitForIdleSync()
+                }
+                tap(awaitControl("阅读设置"))
+                awaitControl("PDF 阅读设置", text = true)
+                val alternate = if (originalSettings.mode == PdfReadingMode.PAGED) "纵向连续滚动" else "横向滑动翻页"
+                pressOption(alternate)
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
                 awaitControl("阅读设置")
+                waitForIdleSync()
+                check(app.settings.current().pdf == originalSettings) { "Back applied pending PDF options" }
+                // Reopen and apply explicitly before testing horizontal navigation.
+                tap(awaitControl("阅读设置"))
+                awaitControl("PDF 阅读设置", text = true)
+                pressOption("横向滑动翻页")
+                pressOption("应用")
+                withTimeout(5_000) { app.settings.values.first { it.pdf.mode == PdfReadingMode.PAGED } }
+                awaitControl("阅读设置")
+                waitForIdleSync()
+                if (android.os.Build.VERSION.SDK_INT >= 34) uiAutomation.clearCache()
                 tap(awaitControl("下一页"))
             } else {
                 val first = awaitPage(1)
@@ -1206,9 +1503,21 @@ class DeviceRegression : Instrumentation() {
             withTimeout(6_000) {
                 while (dao.bookmarks(path).first().none { it.anchor == "pdf:1" }) delay(100)
             }
+            tap(awaitControl("PDF 操作"))
+            tap(awaitControl("框选本页制作书摘", text = true))
+            awaitControl("摘录第 2 页", text = true)
+            val page = awaitControl("拖动框选 PDF 内容")
+            swipe(page.left + page.width() / 5, page.top + page.height() / 5,
+                page.right - page.width() / 5, page.centerY())
+            tap(awaitControl("制作书摘", text = true))
+            awaitControl("书摘预览，第 1 张，PDF device fixture")
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitControl("PDF 操作")
+            check(app.library.mostRecent(path)?.anchor == "pdf:1")
         } finally {
             runOnMainSync { activity?.finish() }
             waitForIdleSync()
+            if (enhanced) app.settings.pdf(originalSettings)
             app.library.removePosition(path)
             dao.bookmarks(path).first().forEach { dao.removeBookmark(it.id) }
             dao.removePage(path, checksum)
@@ -1227,7 +1536,9 @@ class DeviceRegression : Instrumentation() {
             }
             SystemClock.sleep(150)
         }
-        error("Control did not become visible: $label")
+        val root = uiAutomation.rootInActiveWindow
+        val sort = root?.findAccessibilityNodeInfosByText("排序")?.map { it.contentDescription }
+        error("Control did not become visible: $label" + if (label.startsWith("排序")) " (sort actions: $sort)" else "")
     }
 
     private fun accessible(node: AccessibilityNodeInfo?, label: String, text: Boolean = false): AccessibilityNodeInfo? {

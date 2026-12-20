@@ -18,8 +18,8 @@ android {
         applicationId = "app.marxistlibrary.reader"
         minSdk = 26
         targetSdk = 37
-        versionCode = 23
-        versionName = "1.5.1"
+        versionCode = 24
+        versionName = "1.6.0"
         testInstrumentationRunner = "app.marxistlibrary.reader.validation.DeviceRegression"
     }
 
@@ -100,6 +100,7 @@ dependencies {
     implementation(libs.webkit)
     implementation(libs.okhttp)
     implementation(libs.jsoup)
+    implementation(libs.qrcodegen)
     implementation(libs.serialization)
     testImplementation(libs.junit)
 }

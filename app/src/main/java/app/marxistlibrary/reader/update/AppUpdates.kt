@@ -50,7 +50,7 @@ internal fun checkedUpdate(
 }
 
 internal class AppUpdates(private val context: Context, private val scope: CoroutineScope) {
-    private val github = GitHubReleases()
+    private val github by lazy { GitHubReleases() }
     private val manager = context.packageManager
     private val updateDirectory = File(context.cacheDir, "app-updates")
     @Suppress("DEPRECATION")
@@ -61,7 +61,18 @@ internal class AppUpdates(private val context: Context, private val scope: Corou
     private var transfer: Job? = null
     val status = mutableStatus.asStateFlow()
     val currentVersion: String get() = installed.versionName.orEmpty()
-    val allowsDownload: Boolean get() = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0
+    val allowsDownload: Boolean get() = context.packageName == "app.marxistlibrary.reader" &&
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0
+
+    suspend fun automatic(): GitHubRelease? {
+        val before = status.value
+        if (before is AppUpdateStatus.Downloading || before == AppUpdateStatus.Checking || before is AppUpdateStatus.Ready) return null
+        val newer = withContext(Dispatchers.IO) {
+            val current = ReleaseVersion.parse(currentVersion) ?: return@withContext null
+            github.latest()?.takeIf { it.version > current }
+        } ?: return null
+        return newer.takeIf { mutableStatus.compareAndSet(before, AppUpdateStatus.Available(newer)) }
+    }
 
     fun check() {
         when (mutableStatus.value) {

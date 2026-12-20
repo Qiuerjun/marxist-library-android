@@ -30,7 +30,6 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.Role
 import app.marxistlibrary.reader.ui.GlyphIcon
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -52,8 +51,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.FlowRow
+import app.marxistlibrary.reader.ui.PublicationHeader
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -63,7 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.LocalIndication
 import app.marxistlibrary.reader.ui.LibrarySheet
 import app.marxistlibrary.reader.ui.pressScale
-import app.marxistlibrary.reader.ui.reveal
+import app.marxistlibrary.reader.ui.PanelPages
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,6 +106,8 @@ import app.marxistlibrary.reader.catalog.Heading
 import app.marxistlibrary.reader.catalog.OpenPage
 import app.marxistlibrary.reader.openWebsite
 import app.marxistlibrary.reader.shareText
+import app.marxistlibrary.reader.excerpt.*
+import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.ui.AppearanceOptions
 import app.marxistlibrary.reader.ui.EntryRow
 import app.marxistlibrary.reader.ui.Glyph
@@ -266,10 +267,15 @@ fun TextReader(
         }
     }
     var browser by remember(route, page.digest, anchorPrefix) { mutableStateOf<ReaderWeb?>(null) }
+    var toolbarRect by remember(browser) { mutableStateOf<android.graphics.Rect?>(null) }
+    var extended by remember(browser) { mutableStateOf<Pair<String, ReaderSelection>?>(null) }
+    var selectedMark by remember(browser) { mutableStateOf<Bookmark?>(null) }
+    var editMark by remember(browser) { mutableStateOf<Bookmark?>(null) }
+    var paragraphs by remember(browser) { mutableStateOf(false) }
+    var pendingSpeech by remember(browser) { mutableStateOf<ReaderSelection?>(null) }
     var rendererFailed by remember(route, page.digest, anchorPrefix) { mutableStateOf(false) }
     val readingScope = rememberCoroutineScope()
     var sheet by rememberSaveable { mutableStateOf("") }
-    var expanded by remember { mutableStateOf(false) }
     var immersive by rememberSaveable { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     var marked by remember(route) { mutableStateOf(false) }
@@ -327,10 +333,46 @@ fun TextReader(
 
     fun mark(selection: ReaderSelection?, withNote: Boolean) {
         if (selection == null) model.notice("先长按选取正文")
+        else if (selection.text.length > 10_000) model.notice("高亮与笔记限 10000 个字符，请缩短选文")
         else if (withNote) note = selection
         else model.action {
             model.library.addMark(record(selection.anchor), selection.text)
             model.notice("已添加高亮")
+        }
+    }
+
+    fun speechPanel(selected: ReaderSelection? = null) {
+        if (speaker == null) speaker = Speech(context, { browser?.showSpeech(it) }) { cursor, deliver ->
+            browser?.spoken(cursor, deliver) ?: deliver(null)
+        }
+        if (selected != null) speaker?.stop()
+        pendingSpeech = selected
+        sheet = "speech"
+    }
+
+    fun action(label: String, selection: ReaderSelection) {
+        val words = selection.text
+        val position = record(selection.anchor)
+        when (label) {
+            "复制" -> { copyWords(context, words); model.notice("已复制") }
+            "高亮" -> mark(selection, false)
+            "笔记" -> mark(selection, true)
+            "书摘" -> model.makeExcerpt(position, words, page)
+            "复制引文" -> model.action {
+                copyWords(context, model.quote(position, words, page).citation(Credit.FULL))
+                model.notice("引文已复制")
+            }
+            "分享文字", "分享原文链接" -> model.action {
+                shareText(context, if (label == "分享文字") words else page.ref.original, label)
+            }
+            "朗读选段" -> speechPanel(selection)
+            "从这里朗读" -> if (selection.cursor == null) model.notice("无法定位选文，请选择正文段落") else speechPanel(selection)
+            "篇内查找" -> if (words.length > 256) model.notice("请选取更短的词句") else {
+                immersive = false
+                query = words
+                searching = true
+            }
+            "全库搜索" -> if (words.length <= 100) model.lookupText.trySend(words) else model.notice("请选取 100 字以内的关键词")
         }
     }
 
@@ -377,6 +419,7 @@ fun TextReader(
     }
     BackHandler {
         when {
+            toolbarRect != null -> browser?.finishSelection()
             immersive -> immersive = false
             location?.atFootnote == true -> browser?.returnFromFootnote()
             searching -> searching = false
@@ -441,7 +484,7 @@ fun TextReader(
         AnimatedVisibility(!immersive, modifier = Modifier.zIndex(1f),
             enter = fadeIn(tween(enterMs)) + slideInVertically(tween(enterMs)) { if (motion.moves) -it / 2 else 0 },
             exit = fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs)) { if (motion.moves) -it / 2 else 0 }) {
-            Toolbar(title, back = ::returnToLibrary) {
+            Toolbar(title, back = { if (searching) searching = false else returnToLibrary() }) {
                 val scale by animateFloatAsState(if (marked && motion.moves) 1.18f else 1f, tween(motion.duration(200)))
                 val markPress = remember { MutableInteractionSource() }
                 IconButton(onClick = {
@@ -456,29 +499,7 @@ fun TextReader(
                     GlyphIcon(if (marked) Glyph.SAVED else Glyph.MARK, "添加书签",
                         color = if (marked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                 }
-                IconAction(Glyph.MORE, "阅读操作") { expanded = true }
-                DropdownMenu(expanded, { expanded = false }) {
-                    if (searchBook != null) {
-                        DropdownMenuItem(text = { Text("全书查找") }, onClick = {
-                            expanded = false
-                            capture(searchBook)
-                        })
-                    }
-                    listOf<Pair<String, () -> Unit>>(
-                        (if (saved) "取消收藏" else "收藏文献") to favorite,
-                        "文献信息" to { sheet = "information" },
-                        "内容来源与刷新" to { capture(chooseSource) },
-                        (if (page.downloaded) "管理离线下载" else "离线下载") to download,
-                        "篇内查找" to { searching = !searching },
-                        "高亮选中文字" to { browser?.selection { mark(it, false) } },
-                        "为选中文字添加笔记" to { browser?.selection { mark(it, true) } },
-                        "沉浸阅读" to { searching = false; immersive = true },
-                        "分享原文链接" to { shareText(context, page.ref.original, "分享文献") },
-                        "打开原网页" to { capture(openOriginal) }
-                    ).forEach { (label, action) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { expanded = false; action() })
-                    }
-                }
+                IconAction(Glyph.MORE, "阅读操作") { sheet = "more" }
             }
         }
         if (searching) {
@@ -550,6 +571,14 @@ fun TextReader(
                                     immersive, enabled = !wide && !preferences.paged && !searching
                                 )
                             },
+                        update = { web ->
+                            web.useLibraryMenu = preferences.librarySelection
+                            web.onProblem = model::notice
+                            web.onExcerpt = { action("书摘", it) }
+                            web.onExpanded = { unit, result -> extended = unit to result }
+                            web.onMarked = { selectedMark = it }
+                            web.onToolbar = { if (browser === web) toolbarRect = it }
+                        },
                         onRelease = { web ->
                             if (browser === web) browser = null
                             web.close()
@@ -605,50 +634,130 @@ fun TextReader(
                     ReaderTool(Modifier.weight(1f), Glyph.TYPE, "排版") { sheet = "appearance" }
                     ReaderTool(Modifier.weight(1f), Glyph.THEME, "主题") { sheet = "theme" }
                     ReaderTool(Modifier.weight(1f), Glyph.SPEAK, if (speaker?.state?.playing == true) "朗读中" else "朗读") {
-                        if (speaker == null) speaker = Speech(context, { browser?.showSpeech(it) }) { cursor, deliver ->
-                            browser?.spoken(cursor, deliver) ?: deliver(null)
-                        }
-                        sheet = "speech"
+                        speechPanel()
                     }
                     ReaderTool(Modifier.weight(1f), Glyph.MORE, "更多") { sheet = "more" }
                 }
             }
         }
     }
-    if (sheet.isNotEmpty()) LibrarySheet(onDismissRequest = { sheet = "" }, expanded = sheet == "appearance" || sheet == "contents") {
+    browser?.let { web ->
+        toolbarRect?.let { SelectionMenu(it, web, ::action) }
+        if (paragraphs) ParagraphPicker(web, { paragraphs = false }) {
+            paragraphs = false
+            model.makeExcerpt(record(lastAnchor ?: TextAnchor()), it, page)
+        }
+    }
+    extended?.let { (unit, selection) ->
+        LibrarySheet(onDismissRequest = { extended = null }, expanded = true) {
+            Column(Modifier.padding(horizontal = 20.dp).verticalScroll(rememberScrollState()).padding(bottom = 18.dp)) {
+                SectionTitle(when (unit) {
+                    "sentence" -> "已选整句"
+                    "paragraph" -> "已选整段"
+                    else -> "已选正文"
+                })
+                Text(selection.text, Modifier.fillMaxWidth().heightIn(max = 224.dp).verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodyLarge)
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("书摘", "复制", "高亮", "笔记", "复制引文", "分享文字", "朗读选段",
+                        "从这里朗读", "篇内查找", "全库搜索").forEach { label ->
+                        val use = {
+                            extended = null
+                            action(label, if (label == "从这里朗读") selection else selection.copy(cursor = null))
+                        }
+                        if (label == "书摘") Button(onClick = use) { Text("制作书摘") }
+                        else TextButton(onClick = use) { Text(label) }
+                    }
+                }
+            }
+        }
+    }
+    selectedMark?.let { savedMark ->
+        LibrarySheet(onDismissRequest = { selectedMark = null }, expanded = true) {
+            Column(Modifier.padding(horizontal = 20.dp).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                SectionTitle("阅读标记")
+                Text(savedMark.selection, style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                if (savedMark.note.isNotBlank()) {
+                    Text("我的笔记", Modifier.padding(top = 14.dp), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(savedMark.note, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                EntryRow("制作书摘", icon = Glyph.EXCERPT) {
+                    selectedMark = null
+                    model.makeExcerpt(record(TextAnchor(savedMark.anchor)), savedMark.selection, page, savedMark.note)
+                }
+                EntryRow("编辑笔记", icon = Glyph.NOTES) { selectedMark = null; editMark = savedMark }
+            }
+        }
+    }
+    editMark?.let { savedMark ->
+        NoteDialog("编辑笔记", initial = savedMark.note, dismiss = { editMark = null }) { draft ->
+            model.action { model.library.editMark(savedMark.copy(anchor = anchorPrefix + savedMark.anchor), draft) }
+            editMark = null
+        }
+    }
+    if (sheet.isNotEmpty()) LibrarySheet(onDismissRequest = { sheet = "" }, expanded = true,
+        onNavigateUp = if (sheet == "information") ({ sheet = "more" }) else null) {
         when (sheet) {
-            "more", "information", "theme" -> Column(Modifier.reveal(sheet).verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
-                when (sheet) {
-                    "theme" -> {
-                        SectionTitle("阅读主题")
-                        AppearanceOptions(model, preferences)
-                    }
-                    "information" -> {
-                        SectionTitle("文献信息")
-                        SelectionContainer {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(page.title, style = MaterialTheme.typography.titleLarge)
-                                listOf(page.details.attribution, page.details.rights, page.ref.original)
-                                    .filter(String::isNotBlank).forEach { Text(it) }
+            "more", "information", "theme" -> PanelPages(if (sheet == "information") sheet else "") { child ->
+                Column(Modifier.verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                    when (if (sheet == "theme") sheet else child) {
+                        "theme" -> {
+                            SectionTitle("阅读主题")
+                            AppearanceOptions(model, preferences)
+                        }
+                        "information" -> {
+                            PublicationHeader("文献信息", { sheet = "more" })
+                            SelectionContainer {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(page.title, style = MaterialTheme.typography.titleLarge)
+                                    listOf(page.details.attribution, page.details.rights).filter(String::isNotBlank).forEach { Text(it) }
+                                    Text(page.ref.original, style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
+                            TextButton(onClick = { sheet = ""; capture(openOriginal) }) { Text("打开原网页") }
                         }
-                        TextButton(onClick = { sheet = ""; capture(openOriginal) }) { Text("打开原网页") }
-                    }
-                    else -> {
-                        SectionTitle("阅读操作")
-                        if (previous != null || next != null) Row {
-                            TextButton(enabled = previous != null, onClick = { sheet = ""; previous?.let { capture(it) } }) { Text("上一章") }
-                            TextButton(enabled = next != null, onClick = { sheet = ""; next?.let { capture(it) } }) { Text("下一章") }
-                        }
-                        EntryRow(if (saved) "取消收藏" else "收藏文献", icon = if (saved) Glyph.SAVED else Glyph.MARK) { favorite() }
-                        EntryRow("篇内查找", icon = Glyph.FIND) { sheet = ""; searching = true }
-                        EntryRow("文献信息", icon = Glyph.NOTES) { sheet = "information" }
-                        EntryRow(if (page.downloaded) "管理离线下载" else "离线下载", icon = Glyph.DOWNLOAD) { sheet = ""; download() }
-                        EntryRow("沉浸阅读", "轻点正文中央可恢复工具栏", Glyph.BOOK) {
-                            sheet = ""
-                            searching = false
-                            immersive = true
+                        else -> {
+                            SectionTitle("阅读操作")
+                            if (previous != null || next != null) Row(Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween) {
+                                TextButton(enabled = previous != null, onClick = { sheet = ""; previous?.let { capture(it) } }) { Text("上一章") }
+                                TextButton(enabled = next != null, onClick = { sheet = ""; next?.let { capture(it) } }) { Text("下一章") }
+                            }
+                            // Both toolbar entry points expose the same actions, including EPUB search.
+                            val actions = listOf<Triple<Glyph, String, () -> Unit>>(
+                                Triple(if (saved) Glyph.SAVED else Glyph.MARK, if (saved) "取消收藏" else "收藏文献") { favorite() },
+                                Triple(Glyph.FIND, if (searching) "关闭查找" else "篇内查找") { sheet = ""; searching = !searching },
+                                Triple(Glyph.BOOK, "沉浸阅读") { sheet = ""; searching = false; immersive = true },
+                                Triple(Glyph.EXCERPT, "选段制作书摘") { sheet = ""; paragraphs = true },
+                                Triple(Glyph.DOWNLOAD, if (page.downloaded) "管理下载" else "离线下载") { sheet = ""; download() },
+                                Triple(Glyph.LINK, "导出与分享") { sheet = ""; model.exports.open(page.ref.path, page, asText = true) }
+                            )
+                            BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                val labelSize = MaterialTheme.typography.labelMedium.fontSize
+                                val cellWidth = with(LocalDensity.current) { labelSize.toDp() * 6 + 10.dp }
+                                val columns = if (maxWidth >= cellWidth * 3) 3 else 2
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    actions.chunked(columns).forEach { group ->
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            group.forEach { (glyph, label, run) ->
+                                                ReaderTool(Modifier.weight(1f), glyph, label, action = run)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (searchBook != null) EntryRow("全书查找", icon = Glyph.FIND) { sheet = ""; capture(searchBook) }
+                            EntryRow("文献信息", icon = Glyph.NOTES) { sheet = "information" }
+                            EntryRow("内容来源与刷新", icon = Glyph.REFRESH) { sheet = ""; capture(chooseSource) }
+                            EntryRow("分享原文链接", icon = Glyph.LINK) { sheet = ""; shareText(context, page.ref.original, "分享文献") }
+                            EntryRow("打开原网页", icon = Glyph.SYSTEM) { sheet = ""; capture(openOriginal) }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { sheet = ""; browser?.selection { mark(it, false) } }) { Text("高亮选文") }
+                                TextButton(onClick = { sheet = ""; browser?.selection { mark(it, true) } }) { Text("选文笔记") }
+                            }
                         }
                     }
                 }
@@ -688,6 +797,14 @@ fun TextReader(
                     Text(state.problem.ifBlank {
                         if (!state.ready) "正在准备中文语音" else if (state.localVoice) "中文语音可离线使用" else "当前系统语音需要联网"
                     }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!state.ready && state.problem.isNotBlank()) {
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS")) }
+                                .onFailure { model.notice("请在手机设置中搜索“文字转语音”") }
+                            sheet = ""
+                        }) { Text("打开语音设置") }
+                        return@Column
+                    }
                     if (state.loading) LoadingPanel("正在读取后续段落")
                     else if (state.problem.isBlank() && (state.playing || state.canContinue)) {
                         Text(if (state.playing) "朗读位置会在正文中高亮显示" else "已暂停",
@@ -697,10 +814,18 @@ fun TextReader(
                     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.playing) Button(onClick = voice::pause) { Text("暂停") }
                         else Button(onClick = {
-                            if (state.canContinue) voice.resume() else voice.start()
+                            val selected = pendingSpeech
+                            if (selected != null) voice.start(selected.cursor, selected.text.takeIf { selected.cursor == null })
+                            else if (state.canContinue) voice.resume() else voice.start()
+                            pendingSpeech = null
                             sheet = ""
                         }, enabled = state.ready && browser != null && !state.loading) {
-                            Text(if (state.canContinue) "继续朗读" else "从当前位置朗读")
+                            Text(when {
+                                pendingSpeech?.cursor != null -> "从这里朗读"
+                                pendingSpeech != null -> "朗读选段"
+                                state.canContinue -> "继续朗读"
+                                else -> "从当前位置朗读"
+                            })
                         }
                         TextButton(onClick = voice::skip, enabled = state.canSkip) { Text("下一段") }
                         if (state.playing || state.canContinue) TextButton(onClick = voice::stop) { Text("停止") }
@@ -712,19 +837,19 @@ fun TextReader(
     footnote?.let { original ->
         val dismiss = { footnote = null }
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-        LibrarySheet(onDismissRequest = dismiss) { close ->
+        LibrarySheet(onDismissRequest = dismiss, expanded = true) { close ->
             Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 20.dp)) {
                 SectionTitle(if (original.label.isBlank()) "原文注释" else "原文注释 ${original.label}")
                 val size = preferences.fontSize.coerceIn(16, 26)
                 SelectionContainer(
-                    Modifier.fillMaxWidth().heightIn(max = windowHeight * .48f)
+                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = windowHeight * .48f)
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(original.text.ifBlank { "可在文内查看这条注释。" }, fontSize = size.sp,
                         lineHeight = (size * preferences.lineHeight / 100f).sp)
                 }
                 if (original.shortened) Text("完整内容可在原注位置阅读", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 12.dp),
+                FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = close) { Text("返回正文") }
                     TextButton(onClick = {

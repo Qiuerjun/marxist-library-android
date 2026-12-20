@@ -1,6 +1,7 @@
 package app.marxistlibrary.reader
 
 import android.app.Application
+import app.marxistlibrary.reader.excerpt.Excerpt
 import android.content.Context
 import android.os.Process
 import android.util.LruCache
@@ -19,6 +20,7 @@ import app.marxistlibrary.reader.catalog.Archive
 import app.marxistlibrary.reader.catalog.ArchiveFiles
 import app.marxistlibrary.reader.catalog.SeedCatalog
 import app.marxistlibrary.reader.download.Downloads
+import app.marxistlibrary.reader.export.ExportSession
 import app.marxistlibrary.reader.library.ReadingLibrary
 import app.marxistlibrary.reader.search.ChineseText
 import app.marxistlibrary.reader.settings.ReadingSettings
@@ -74,6 +76,7 @@ class LibraryApp : Application(), Configuration.Provider {
             }
         }
         scope.launch {
+            launch { runCatching { settings.setupSelection(this@LibraryApp) } }
             archive.installSeed()
             archive.requestCacheTrim()
             launch { runCatching { downloads.restoreInterrupted() } }
@@ -120,6 +123,8 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val settings = app.settings
     val preferences = app.preferences
     val preferencesReady = app.preferencesReady
+    internal val excerpt = MutableStateFlow<Excerpt?>(null)
+    internal val lookupText = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
     internal val covers = CoverImages()
     internal val resumeEntries = LruCache<Pair<String, String>, Pair<CatalogEntry?, CatalogEntry?>>(100)
     // Keep live results across short tab switches, then release them instead of showing stale rows on return.
@@ -131,6 +136,7 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val favorites by lazy { library.favorites.stateIn(viewModelScope, whileBrowsing, null) }
     val gridView by lazy { settings.gridView.stateIn(viewModelScope, whileBrowsing, false) }
     internal val appUpdates by lazy { AppUpdates(application, viewModelScope) }
+    internal val exports = ExportSession(app, viewModelScope)
     private val notices = Channel<String>(Channel.BUFFERED)
     val messages = notices.receiveAsFlow()
 

@@ -268,7 +268,7 @@
         return scrollToAnchor(place.anchor);
     }
 
-    function selection() {
+    function selection(withCursor) {
         var picked = window.getSelection();
         if (!picked || picked.rangeCount === 0 || picked.isCollapsed) return null;
         var range = picked.getRangeAt(0);
@@ -280,8 +280,80 @@
             quote: quoteStart(block),
             offset: offsetInside(block, start, range.startOffset)
         } : locate();
-        location.selection = picked.toString().trim().slice(0, 10000);
+        var words = picked.toString().trim();
+        if (words.length > 30000) return {tooLong: true};
+        location.selection = words;
+        if (withCursor) {
+            var parts = speechIndex();
+            for (var i = 0; i < parts.length; i++) {
+                var part = parts[i];
+                if (part.nodes ? part.nodes.indexOf(start) < 0 : !part.owner.contains(start)) continue;
+                var spans = [];
+                speechText(part, spans);
+                for (var j = 0; j < spans.length; j++) {
+                    var run = spans[j];
+                    if (run.node === start && range.startOffset <= run.offset + run.end - run.start) {
+                        location.cursor = {block: i, offset: run.start + Math.max(0, range.startOffset - run.offset)};
+                        break;
+                    }
+                }
+                break;
+            }
+        }
         return location;
+    }
+
+    function expandSelection(unit) {
+        var picked = window.getSelection();
+        if (!picked || !picked.rangeCount || picked.isCollapsed) return false;
+        var range = picked.getRangeAt(0).cloneRange();
+        if (unit === 'all') range.selectNodeContents(document.body);
+        else {
+            function extend(node, offset, before) {
+                var element = node.nodeType === 1 ? node : node.parentElement;
+                var block = element.closest('p,li,blockquote,pre,[data-reading-anchor]');
+                if (!block) return;
+                var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+                var prefix = document.createRange();
+                prefix.selectNodeContents(block);
+                prefix.setEnd(node, offset);
+                var point = prefix.toString().length;
+                var text = block.textContent;
+                if (unit === 'paragraph') point = before ? 0 : text.length;
+                else if (before) {
+                    while (point && !/[。！？!?；\n]/.test(text[point - 1])) point--;
+                } else {
+                    while (point < text.length && !/[。！？!?；\n]/.test(text[point - 1])) point++;
+                    while (point < text.length && /[”’」』]/.test(text[point])) point++;
+                }
+                var current;
+                while ((current = walker.nextNode())) {
+                    if (point <= current.length) {
+                        if (before) range.setStart(current, point);
+                        else range.setEnd(current, point);
+                        return;
+                    }
+                    point -= current.length;
+                }
+            }
+            extend(range.startContainer, range.startOffset, true);
+            extend(range.endContainer, range.endOffset, false);
+        }
+        picked.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+        return !picked.isCollapsed;
+    }
+
+    function excerptParagraphs(start) {
+        var parts = speechIndex(), rows = [], length = 0, i = start;
+        for (; i < parts.length && i < start + 80 && length < 32000; i++) {
+            var part = parts[i];
+            if (part.owner.closest('details:not([open])')) continue;
+            var text = speechText(part);
+            if (!text) continue;
+            rows.push({index: i, text: text.length > 30000 ? '' : text});
+            length += text.length;
+        }
+        return {rows: rows, next: i < parts.length ? i : -1};
     }
 
     // A stored selection starts in one anchored block and can extend into later blocks.
@@ -327,7 +399,7 @@
             parent.removeChild(mark);
             parent.normalize();
         });
-        marks.forEach(function (item) {
+        marks.forEach(function (item, index) {
             var block = target(item);
             if (!block || !item.selection) return;
             var text = block.textContent;
@@ -339,7 +411,7 @@
                 var chosen = span[0].splitText(span[1]);
                 chosen.splitText(span[2] - span[1]);
                 var mark = document.createElement('mark');
-                mark.setAttribute('data-library-mark', '');
+                mark.setAttribute('data-library-mark', String(index));
                 chosen.parentNode.insertBefore(mark, chosen);
                 mark.appendChild(chosen);
             });
@@ -597,6 +669,11 @@
         if (Math.abs(distance) > 10 || Math.abs(point.clientX - plainTouch.x) > 10) plainTouch = null;
     }, {passive: true});
     document.addEventListener('click', function (event) {
+        var marked = event.target.closest('mark[data-library-mark]');
+        if (marked && !marked.closest('a[href]') && event.isTrusted && window.getSelection().isCollapsed) {
+            window.location.href = '/reader/mark/' + marked.getAttribute('data-library-mark');
+            return;
+        }
         var tap = plainTouch;
         plainTouch = null;
         if (tap && Date.now() - tap.time < 500 && event.isTrusted && !event.defaultPrevented && event.detail === 1 &&
@@ -654,6 +731,14 @@
             return scrollToAnchor(location);
         },
         selection: selection,
+        expandSelection: expandSelection,
+        expanded: function (unit) {
+            if (!expandSelection(unit)) return null;
+            var result = selection(true);
+            window.getSelection().removeAllRanges();
+            return result;
+        },
+        excerptParagraphs: excerptParagraphs,
         marks: function (marks) {
             restoreMarks(marks);
             speechParts = null;

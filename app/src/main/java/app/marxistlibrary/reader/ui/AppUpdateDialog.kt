@@ -30,11 +30,13 @@ import app.marxistlibrary.reader.update.AppUpdates
 import app.marxistlibrary.reader.update.ProjectReleases
 
 @Composable
-internal fun AppUpdateDialog(updates: AppUpdates, onDismiss: () -> Unit) {
+internal fun AppUpdateDialog(
+    updates: AppUpdates, onDismiss: () -> Unit, refresh: Boolean = true, ignore: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val status by updates.status.collectAsStateWithLifecycle()
     var linkFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(updates) { updates.check() }
+    LaunchedEffect(updates) { if (refresh) updates.check() }
 
     val page = when (val current = status) {
         is AppUpdateStatus.Current -> current.release.page
@@ -78,6 +80,7 @@ internal fun AppUpdateDialog(updates: AppUpdates, onDismiss: () -> Unit) {
                             else -> Button(onClick = updates::download) { Text(stringResource(R.string.app_update_download)) }
                         }
                         ReleaseNotes(current.release.notes)
+                        if (ignore != null) TextButton(onClick = ignore) { Text("忽略此版本") }
                     }
                     is AppUpdateStatus.Downloading -> {
                         val progress by current.progress.collectAsStateWithLifecycle()

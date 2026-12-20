@@ -1,6 +1,5 @@
 package app.marxistlibrary.reader.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
@@ -22,6 +21,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AssistChip
@@ -52,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -69,6 +71,7 @@ import app.marxistlibrary.reader.DownloadTask
 import app.marxistlibrary.reader.Favorite
 import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.LibraryModel
+import app.marxistlibrary.reader.excerpt.makeExcerpt
 import app.marxistlibrary.reader.catalog.PageFormat
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +170,19 @@ internal fun ShelfScreen(
     val downloads = if (selected == "下载") model.downloads.tasks.collectAsStateWithLifecycle(initialValue = null).value else null
     val transfers = if (selected == "下载") model.downloads.transfers.collectAsStateWithLifecycle().value else emptyMap()
     var typeFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    // A grid anchored to a favourite must not push the newest reading off screen.
+    val favoriteGrid = rememberLazyGridState()
+    val recentGrid = rememberLazyGridState()
+    val notesList = rememberLazyListState()
+    val downloadList = rememberLazyListState()
+    val bookGrid = if (selected == "收藏") favoriteGrid else recentGrid
+    val otherList = if (selected == "下载") downloadList else notesList
+    var pendingTitleSort by remember { mutableStateOf(false) }
+    fun filterBy(value: String?) {
+        if (value == typeFilter) return
+        typeFilter = value
+        if (books) bookGrid.requestScrollToItem(0) else otherList.requestScrollToItem(0)
+    }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     val paths = remember(selected, favorites, marks, recent, downloads) {
@@ -214,11 +230,18 @@ internal fun ShelfScreen(
         if (picked.isNotEmpty()) Toolbar("已选 ${picked.size} 项", { picked = emptySet() }) {
             TextButton(onClick = { pendingRemoval = picked }) { Text(operation) }
         } else Toolbar(if (compact && paths.isNotEmpty()) "书架（$count）" else "书架", actions = {
-            if (compact && paths.isNotEmpty()) ShelfFilter(typeFilter) { typeFilter = it }
+            if (compact && paths.isNotEmpty()) ShelfFilter(typeFilter, ::filterBy)
             if (books && paths.isNotEmpty()) {
                 val isFavorite = selected == "收藏"
-                ShelfOrdering(if (isFavorite) favoriteOrder else recentOrder, isFavorite) {
-                    if (isFavorite) favoriteOrder = it else recentOrder = it
+                // The two menus have different actions and accessibility descriptions.
+                key(isFavorite) {
+                    ShelfOrdering(if (isFavorite) favoriteOrder else recentOrder, isFavorite) {
+                        if (isFavorite) {
+                            favoriteOrder = it
+                            pendingTitleSort = it == ShelfOrder.TITLE
+                        } else recentOrder = it
+                        bookGrid.requestScrollToItem(0)
+                    }
                 }
             }
             if (books) IconAction(if (grid) Glyph.TOC else Glyph.GRID, if (grid) "切换列表" else "切换封面") {
@@ -229,15 +252,15 @@ internal fun ShelfScreen(
         Box(Modifier.padding(horizontal = 12.dp)) {
             LibraryTabs(tabs, selected) { name ->
                 direction = tabs.indexOf(name).compareTo(tabs.indexOf(selected))
+                filterBy(null)
                 selected = name
-                typeFilter = null
             }
         }
         if (!compact && paths.isNotEmpty() && picked.isEmpty()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("共 $count 项", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                ShelfFilter(typeFilter) { typeFilter = it }
+                ShelfFilter(typeFilter, ::filterBy)
             }
         }
         val showImage = model.preferences.collectAsStateWithLifecycle().value.coverStyle == CoverStyle.SOURCE_IMAGE
@@ -255,6 +278,12 @@ internal fun ShelfScreen(
                     value = withContext(Dispatchers.Default) {
                         val collator = Collator.getInstance(Locale.CHINA)
                         visibleFavorites.sortedWith(compareBy(collator, Favorite::title))
+                    }
+                    // Title sorting finishes after the initial remeasure. Only reset for a user
+                    // sort, never when a background update refreshes an already sorted shelf.
+                    if (pendingTitleSort) {
+                        favoriteGrid.requestScrollToItem(0)
+                        pendingTitleSort = false
                     }
                 }.value
                 ShelfOrder.OLDEST -> visibleFavorites.asReversed()
@@ -275,7 +304,7 @@ internal fun ShelfScreen(
                 maxOf(140.dp, MaterialTheme.typography.labelMedium.fontSize.toDp() * 7 + 60.dp)
             }
             LazyVerticalGrid(columns = if (grid) GridCells.Adaptive(minWidth) else GridCells.Fixed(1),
-                modifier = content,
+                modifier = content, state = bookGrid,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (selected == "收藏") {
@@ -308,7 +337,9 @@ internal fun ShelfScreen(
                                             open(item.shelfRoute(directory, info))
                                         }
                                     }, operation, info.chapter, info.author,
-                                    resume = { open(DocumentRoute.from(item)) }) {
+                                    resume = { open(DocumentRoute.from(item)) }, export = {
+                                        model.action { model.exports.open(model.archive.shelfDirectory(item.path, item.edition) ?: item.path) }
+                                    }) {
                                     pendingRemoval = setOf(item.edition)
                                 }
                             }
@@ -316,7 +347,7 @@ internal fun ShelfScreen(
                     }
                 }
             }
-        } else LazyColumn(content, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
+        } else LazyColumn(content, state = otherList, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)) {
             if (paths.isNotEmpty() && count == 0) {
                 item { MessagePanel("没有这个类型的文献", "可以切换筛选条件") }
             }
@@ -342,7 +373,8 @@ internal fun ShelfScreen(
                         ShelfRow(item.title, item.note.ifBlank { item.selection }.ifBlank { item.quote }, Glyph.MARK,
                             "$markType（${type(item.path)}）",
                             open = { open(DocumentRoute.from(item)) },
-                            menu = listOf(
+                            menu = listOfNotNull<Pair<String, () -> Unit>>(
+                                if (item.selection.isNotBlank()) "制作书摘" to { model.makeExcerpt(item) } else null,
                                 "编辑笔记" to { editingId = item.id },
                                 "删除" to { deletingId = item.id }
                             ))
@@ -409,7 +441,7 @@ private fun ShelfBook(
     model: LibraryModel, grid: Boolean, showImage: Boolean, path: String, title: String, detail: String,
     position: ReadingPosition?, downloaded: Boolean, selecting: Boolean, checked: Boolean, toggle: () -> Unit,
     open: () -> Unit, action: String, chapter: Boolean = false, author: String = "",
-    resume: (() -> Unit)? = null, remove: () -> Unit
+    resume: (() -> Unit)? = null, export: () -> Unit = { model.exports.open(path) }, remove: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val artwork = if (showImage) sourceCover(model, path, cachedOnly = true) else null
@@ -434,6 +466,7 @@ private fun ShelfBook(
             IconAction(Glyph.MORE, "《$title》更多操作") { expanded = true }
             DropdownMenu(expanded, { expanded = false }) {
                 if (resume != null) DropdownMenuItem(text = { Text("继续阅读") }, onClick = { expanded = false; resume() })
+                DropdownMenuItem(text = { Text("导出与分享") }, onClick = { expanded = false; export() })
                 DropdownMenuItem(text = { Text("多选") }, onClick = { expanded = false; toggle() })
                 DropdownMenuItem(text = { Text(action) }, onClick = { expanded = false; remove() })
             }
@@ -507,15 +540,22 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
                 Text(entry.title, style = MaterialTheme.typography.headlineMedium)
-                Text("${type(entry.root)}　${downloadLabel(entry)}", Modifier.padding(top = 8.dp, bottom = 12.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(type(entry.root), Modifier.padding(top = 6.dp, bottom = 14.dp),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val failed = entry.state == "FAILED" || entry.state == "PARTIAL"
+                if (entry.state != "COMPLETED" || entry.total == 0) {
+                    Text(downloadLabel(entry.copy(error = "")), style = MaterialTheme.typography.titleMedium,
+                        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                }
+                if (entry.error.isNotBlank()) Text(entry.error, Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (entry.total > 0) Crossfade(entry.state == "COMPLETED", animationSpec = tween(LocalMotion.current.duration(220))) { done ->
                     if (done) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         GlyphIcon(Glyph.CHECK, color = MaterialTheme.colorScheme.primary)
-                        Text("已保存到本机", style = MaterialTheme.typography.labelLarge)
+                        Text("已保存到本机，共 ${entry.count} 项", style = MaterialTheme.typography.titleMedium)
                     } else LinearProgressIndicator(
                         progress = { (entry.count.toFloat() / entry.total).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp), drawStopIndicator = {}
                     )
                 }
                 val active = transfers[id]?.takeIf { entry.state == "RUNNING" && it.generation == entry.generation }
@@ -527,7 +567,7 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                     }
                 }
                 else if (entry.state == "RUNNING") LoadingPanel("正在准备文献")
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp).horizontalControl().horizontalScroll(rememberScrollState()),
+                FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (entry.state) {
                         "RUNNING", "QUEUED", "WAITING" -> {
@@ -537,12 +577,18 @@ fun DownloadScreen(model: LibraryModel, id: Int, back: () -> Unit, open: (Docume
                         "COMPLETED" -> {
                             val target = entry.offlineRoute(items)
                             Button(enabled = target != null, onClick = { target?.let(open) }) { Text("离线阅读") }
+                            TextButton(onClick = {
+                                model.exports.open(entry.root, selection = items.filter { it.path != entry.root }
+                                    .map { app.marxistlibrary.reader.catalog.Chapter(app.marxistlibrary.reader.sources.ArchiveRef(it.path), it.title) }
+                                    .ifEmpty { null })
+                            }) { Text("导出与分享") }
                         }
-                        else -> Button(onClick = { model.action { model.downloads.resume(id) } }) { Text("继续或重试") }
+                        else -> Button(onClick = { model.action { model.downloads.resume(id) } }) { Text(if (failed) "重试下载" else "继续下载") }
                     }
                     TextButton(onClick = { removing = true }) { Text("移除下载") }
                 }
             }
+            if (items.isNotEmpty()) item { SettingsHeading("下载内容") }
             items(items, key = { it.path }) { item ->
                 val ready = item.digest.isNotBlank()
                 if (ready) {
@@ -577,6 +623,6 @@ private fun downloadLabel(task: DownloadTask): String {
         "COMPLETED" -> "已完成"
         else -> "下载失败"
     }
-    val count = if (task.total > 0) "已保存 ${task.count} / ${task.total} 页" else ""
+    val count = if (task.total > 0) "已保存 ${task.count} / ${task.total} 项" else ""
     return listOf(state, count, task.error).filter(String::isNotBlank).joinToString("，")
 }

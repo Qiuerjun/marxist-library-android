@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -60,6 +62,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+// The moving indicator already shows selection. Keep touch feedback on the label
+// instead of drawing a rectangular ripple over the rounded track.
+@Composable
+internal fun Modifier.tabChoice(active: Boolean, role: Role, choose: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val ring = if (focused) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+        else Modifier
+    return then(ring).pressScale(source, .94f)
+        .selectable(active, interactionSource = source, indication = null, role = role, onClick = choose)
+}
+
 // Wrap as a group instead of cutting off the last category on narrow phones.
 @Composable
 internal fun LibraryTabs(labels: List<String>, selected: String, choose: (String) -> Unit) {
@@ -91,7 +105,7 @@ internal fun LibraryTabs(labels: List<String>, selected: String, choose: (String
                     row.forEach { label ->
                         val active = label == selected
                         val color = if (active) primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { choose(label) }
+                        Column(Modifier.weight(1f).tabChoice(active, Role.Tab) { choose(label) }
                             .heightIn(min = 48.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center) {
                             Text(label, color = color, style = MaterialTheme.typography.labelLarge,
@@ -227,7 +241,11 @@ internal fun LibraryPages(
                 if (!incoming) return@HorizontalPager
             }
         }
-        Box(Modifier.fillMaxSize().tabPage(index, covers, pager)) {
+        // Hardware typing in a sheet can switch the host to keyboard mode. Focusing
+        // the first button of a retained page would scroll it back into view.
+        Box(Modifier.fillMaxSize().tabPage(index, covers, pager).focusProperties {
+            if (index != selected) canFocus = false
+        }) {
             CompositionLocalProvider(
                 LocalTabPage provides covers?.pages?.get(index),
                 LocalBookTransition provides transition.takeIf { selected == index && covers == null }

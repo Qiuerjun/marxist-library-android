@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import app.marxistlibrary.reader.excerpt.makeExcerpt
 
 private val positionSaver = listSaver<PdfPosition?, Int>(
     save = { position -> position?.let { listOf(it.page, it.offset, it.count) }.orEmpty() },
@@ -184,6 +185,13 @@ internal fun PdfScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
+    var crop by remember(file, route) { mutableStateOf<PdfPosition?>(null) }
+    crop?.let { position ->
+        PdfExcerpt(file, position.page, { crop = null }) {
+            model.makeExcerpt(record(position), "", page, image = it)
+            crop = null
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Toolbar(title, ::leave) {
             if (basic) {
@@ -210,6 +218,9 @@ internal fun PdfScreen(
                 listOf(
                     (if (saved) "取消收藏" else "收藏") to favorite,
                     "离线下载" to download,
+                    "分享原文链接" to { app.marxistlibrary.reader.shareText(context, page.ref.original, "分享文献") },
+                    "框选本页制作书摘" to { crop = resumeAt() },
+                    "导出与分享" to { model.exports.open(page.ref.path, page) },
                     "用其他阅读器打开" to external,
                     "内容来源与刷新" to { saveAndOpen(chooseSource) },
                     "打开原网页" to { saveAndOpen(openOriginal) }
@@ -247,7 +258,14 @@ internal fun PdfScreen(
                                     }
                                 },
                                 onLink = { openWebsite(context, it.toString()) }
-                            ).also { web = it }
+                            ).also { reader ->
+                                web = reader
+                                reader.onExcerpt = { words ->
+                                    if (words == null) model.notice("选文过长，请分段制作")
+                                    else if (words.isBlank()) model.notice("请在 PDF 正文选取文字，扫描页可以框选摘录")
+                                    else model.makeExcerpt(record(resumeAt()), words, page)
+                                }
+                            }
                         },
                         modifier = Modifier.fillMaxSize(),
                         update = { it.configure(options, colors) },

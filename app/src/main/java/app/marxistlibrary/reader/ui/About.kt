@@ -31,39 +31,50 @@ internal enum class AboutDocument(@StringRes val title: Int) {
 }
 
 @Composable
-internal fun AboutSection(version: String, openDocument: (AboutDocument) -> Unit, checkUpdates: () -> Unit) {
+internal fun AboutSection(version: String, openDocument: (AboutDocument) -> Unit, checkUpdates: () -> Unit,
+    preferences: @Composable () -> Unit) {
     val context = LocalContext.current
-    Column(Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
+    Column(Modifier.padding(horizontal = 5.dp, vertical = 14.dp)) {
         Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-        Text("Android  $version", Modifier.padding(vertical = 5.dp),
+        Text("Android 版  $version", Modifier.padding(vertical = 5.dp),
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         Text(stringResource(R.string.about_description), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    EntryRow(
-        stringResource(R.string.app_update_title),
-        stringResource(R.string.app_update_summary),
-        Glyph.REFRESH,
-        onClick = checkUpdates
-    )
-    EntryRow(
-        stringResource(AboutDocument.LICENSE.title),
-        stringResource(R.string.about_project_license_summary),
-        Glyph.NOTES
-    ) { openDocument(AboutDocument.LICENSE) }
-    EntryRow(
-        stringResource(AboutDocument.DISCLAIMER.title),
-        stringResource(R.string.about_disclaimer_summary),
-        Glyph.TOC
-    ) { openDocument(AboutDocument.DISCLAIMER) }
-    EntryRow(stringResource(R.string.about_project_home), stringResource(R.string.about_project_home_summary), Glyph.LINK) {
-        openWebsite(context, ProjectHomepage)
+    SettingsHeading("应用更新")
+    SettingsGroup {
+        EntryRow(
+            stringResource(R.string.app_update_title),
+            stringResource(R.string.app_update_summary),
+            Glyph.REFRESH,
+            onClick = checkUpdates
+        )
+        preferences()
     }
-    EntryRow("Marxists Internet Archive", icon = Glyph.LINK) {
-        openWebsite(context, MainSource.address("/chinese/").toString())
+    SettingsHeading("许可与声明")
+    SettingsGroup {
+        EntryRow(
+            stringResource(AboutDocument.LICENSE.title),
+            stringResource(R.string.about_project_license_summary),
+            Glyph.NOTES
+        ) { openDocument(AboutDocument.LICENSE) }
+        EntryRow(
+            stringResource(AboutDocument.DISCLAIMER.title),
+            stringResource(R.string.about_disclaimer_summary),
+            Glyph.TOC
+        ) { openDocument(AboutDocument.DISCLAIMER) }
     }
-    EntryRow(stringResource(R.string.about_archive_terms), icon = Glyph.LINK) {
-        openWebsite(context, "https://www.marxists.org/admin/legal/terms-of-use.htm")
+    SettingsHeading("项目与文库")
+    SettingsGroup {
+        EntryRow(stringResource(R.string.about_project_home), stringResource(R.string.about_project_home_summary), Glyph.LINK) {
+            openWebsite(context, ProjectHomepage)
+        }
+        EntryRow("Marxists Internet Archive", icon = Glyph.LINK) {
+            openWebsite(context, MainSource.address("/chinese/").toString())
+        }
+        EntryRow(stringResource(R.string.about_archive_terms), icon = Glyph.LINK) {
+            openWebsite(context, "https://www.marxists.org/admin/legal/terms-of-use.htm")
+        }
     }
 }
 

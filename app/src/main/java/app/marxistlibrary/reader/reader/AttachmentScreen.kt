@@ -178,7 +178,7 @@ private fun EpubSearchSheet(
             failed = true
         }
     }
-    LibrarySheet(onDismissRequest = dismiss) {
+    LibrarySheet(onDismissRequest = dismiss, expanded = true) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding().padding(horizontal = 20.dp)) {
             item {
                 SectionTitle("全书查找")
@@ -187,7 +187,8 @@ private fun EpubSearchSheet(
             }
             val ready = result
             when {
-                !searchable -> Unit
+                !searchable -> item { Text("查找这本书所有章节中的文字", Modifier.padding(vertical = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 failed -> item { MessagePanel("暂时无法搜索这本书", "可返回章节继续阅读") }
                 ready == null -> item {
                     LoadingPanel("正在搜索全书", "$scanned / ${book.chapters.size} 节",

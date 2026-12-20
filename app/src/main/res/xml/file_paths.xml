@@ -2,5 +2,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="attachments" path="archive/attachments/" />
     <cache-path name="app_updates" path="app-updates/" />
+    <cache-path name="exports" path="exports/" />
+    <cache-path name="excerpts" path="excerpts/" />
 </paths>
 

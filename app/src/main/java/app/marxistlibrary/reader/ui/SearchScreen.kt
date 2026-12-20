@@ -37,7 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,12 +89,12 @@ internal fun searchExcerpt(text: String, query: String): String {
 fun SearchScreen(
     model: LibraryModel, open: (DocumentRoute) -> Unit, settings: () -> Unit,
     initialCollection: String = "", initialTitle: String = "", back: (() -> Unit)? = null,
-    editQuery: Boolean = false, onEditing: () -> Unit = {}
+    editQuery: Boolean = false, initialQuery: String = "", onEditing: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var format by rememberSaveable { mutableStateOf<PageFormat?>(null) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     var body by rememberSaveable { mutableStateOf(false) }
     var author by rememberSaveable { mutableStateOf("") }
     var collection by rememberSaveable(initialCollection) { mutableStateOf(initialCollection) }
@@ -183,7 +184,10 @@ fun SearchScreen(
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         focusedContainerColor = MaterialTheme.colorScheme.surface,
                         unfocusedBorderColor = Color.Transparent),
-                    shape = RoundedCornerShape(28.dp), placeholder = { Text("作者、作品或关键词", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    shape = RoundedCornerShape(28.dp), placeholder = {
+                        Text(if (density.fontScale > 1.15f) "搜索关键词" else "作者、作品或关键词",
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     leadingIcon = { GlyphIcon(Glyph.FIND, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -270,35 +274,47 @@ fun SearchScreen(
             }
         }
     }
-    if (showFilters && filter.isEmpty()) LibrarySheet(
-        onDismissRequest = { showFilters = false }, expanded = true
-    ) { close ->
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
-            SectionTitle("筛选范围", "重置") {
-                author = ""
-                collection = ""
-                collectionTitle = ""
-                format = null
+    var generation by remember { mutableIntStateOf(0) }
+    if (showFilters) key(generation) {
+        LibrarySheet(onDismissRequest = {
+            if (filter.isEmpty()) showFilters = false else {
+                filter = ""
+                generation++
             }
-            EntryRow("按作者", author.ifBlank { "全部作者" }, Glyph.FIND) { filter = "author" }
-            EntryRow("按文集", collectionTitle.ifBlank { "全部文集" }, Glyph.SHELF) { filter = "collection" }
-            if (!body) {
-                SectionTitle("文献类型")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PageFormat.entries.forEach { type ->
-                        FilterChip(format == type, { format = if (format == type) null else type }, { Text(type.label) })
+        }, expanded = true, onNavigateUp = if (filter.isEmpty()) null else ({ filter = "" })) { close ->
+            PanelPages(filter) { shown ->
+                if (shown.isNotEmpty()) {
+                    val byAuthor = shown == "author"
+                    SearchFilter(model, byAuthor, if (byAuthor) author else collection, { filter = "" }) { path, title ->
+                        if (byAuthor) author = title else {
+                            collection = path
+                            collectionTitle = title
+                        }
+                        filter = ""
+                    }
+                } else {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                        SectionTitle("筛选范围", "重置") {
+                            author = ""
+                            collection = ""
+                            collectionTitle = ""
+                            format = null
+                        }
+                        EntryRow("按作者", author.ifBlank { "全部作者" }, Glyph.FIND) { filter = "author" }
+                        EntryRow("按文集", collectionTitle.ifBlank { "全部文集" }, Glyph.SHELF) { filter = "collection" }
+                        if (!body) {
+                            SectionTitle("文献类型")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PageFormat.entries.forEach { type ->
+                                    FilterChip(format == type, { format = if (format == type) null else type }, { Text(type.label) })
+                                }
+                            }
+                        }
+                        androidx.compose.material3.Button(close, Modifier.fillMaxWidth()) { Text("查看结果") }
                     }
                 }
             }
-            androidx.compose.material3.Button(close, Modifier.fillMaxWidth()) { Text("查看结果") }
         }
-    }
-    if (filter.isNotEmpty()) SearchFilter(model, filter == "author", { filter = "" }) { path, title ->
-        if (filter == "author") author = title else {
-            collection = path
-            collectionTitle = title
-        }
-        filter = ""
     }
 }
 
@@ -346,9 +362,10 @@ private fun SuggestedAuthors(model: LibraryModel, search: (String) -> Unit) {
 }
 
 @Composable
-private fun SearchFilter(model: LibraryModel, byAuthor: Boolean, dismiss: () -> Unit, select: (String, String) -> Unit) {
+private fun SearchFilter(model: LibraryModel, byAuthor: Boolean, selected: String, dismiss: () -> Unit, select: (String, String) -> Unit) {
     var query by rememberSaveable(byAuthor) { mutableStateOf("") }
-    val authors by produceState(emptyList<String>(), model, byAuthor) {
+    var ready by remember(byAuthor, query) { mutableStateOf(false) }
+    val authors by produceState<List<String>?>(null, model, byAuthor) {
         if (byAuthor) value = model.archive.catalogAuthors()
     }
     var collectionPage by rememberSaveable(query) { mutableIntStateOf(0) }
@@ -358,38 +375,45 @@ private fun SearchFilter(model: LibraryModel, byAuthor: Boolean, dismiss: () -> 
             if (collectionPage == 0) delay(120)
             value = model.archive.findDirectories(query, limit = ResultsPerPage + 1,
                 offset = collectionPage * ResultsPerPage)
+            ready = true
         }
     }
     val names by produceState(emptyList<String>(), authors, query) {
+        val data = authors ?: return@produceState
         value = withContext(Dispatchers.Default) {
             val keyword = model.app.chinese.fold(query)
-            if (keyword.isBlank()) authors else authors.filter { keyword in model.app.chinese.fold(it) }
+            if (keyword.isBlank()) data else data.filter { keyword in model.app.chinese.fold(it) }
         }
+        ready = true
     }
-    AlertDialog(onDismissRequest = dismiss,
-        text = {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                state = remember(query, collectionPage) { LazyListState() }) {
-                item {
-                    SectionTitle(if (byAuthor) "筛选作者" else "筛选文集和目录")
-                    OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
-                        label = { Text(if (byAuthor) "作者名" else "文集或目录名") }, singleLine = true)
+    Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp)) {
+        PublicationHeader(if (byAuthor) "筛选作者" else "筛选文集和目录", dismiss)
+        // Keep the search field and back button stationary when results disappear or refill.
+        // The sheet still constrains this height in landscape and above the keyboard.
+        LazyColumn(Modifier.fillMaxWidth().height(520.dp),
+            contentPadding = PaddingValues(bottom = 18.dp), state = remember(query, collectionPage) { LazyListState() }) {
+            item {
+                OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth(),
+                    label = { Text(if (byAuthor) "作者名" else "文集或目录名") }, singleLine = true,
+                    trailingIcon = { if (query.isNotEmpty()) IconAction(Glyph.CLOSE, "清空筛选词") { query = "" } })
+            }
+            item { EntryRow(if (byAuthor) "全部作者" else "全部文集", current = selected.isEmpty()) { select("", "") } }
+            if (ready && query.isNotBlank() && (if (byAuthor) names.isEmpty() else collections.isEmpty())) {
+                item { MessagePanel(if (byAuthor) "没有匹配的作者" else "没有匹配的文集或目录", "请换一个关键词试试") }
+            }
+            if (byAuthor) {
+                items(names, key = { it }) { name -> EntryRow(name, current = name == selected, query = query) { select("", name) } }
+            } else {
+                items(collections.take(ResultsPerPage), key = { it.path }) { entry ->
+                    EntryRow(entry.title, entry.author, current = entry.path == selected, query = query) { select(entry.path, entry.title) }
                 }
-                item { EntryRow(if (byAuthor) "全部作者" else "全部文集") { select("", "") } }
-                if (byAuthor) {
-                    items(names, key = { it }) { name -> EntryRow(name) { select("", name) } }
-                } else {
-                    items(collections.take(ResultsPerPage), key = { it.path }) { entry ->
-                        EntryRow(entry.title, entry.author) { select(entry.path, entry.title) }
-                    }
-                    if (collectionPage > 0 || collections.size > ResultsPerPage) item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ collectionPage-- }, enabled = collectionPage > 0) { Text("上一页") }
-                            TextButton({ collectionPage++ }, enabled = collections.size > ResultsPerPage) { Text("下一页") }
-                        }
+                if (collectionPage > 0 || collections.size > ResultsPerPage) item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton({ collectionPage-- }, enabled = collectionPage > 0) { Text("上一页") }
+                        TextButton({ collectionPage++ }, enabled = collections.size > ResultsPerPage) { Text("下一页") }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
+        }
+    }
 }

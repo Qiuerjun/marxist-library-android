@@ -84,7 +84,7 @@ import java.io.IOException
 
 enum class Glyph {
     BOOK, SHELF, FIND, SETTINGS, BACK, NEXT, DOWNLOAD, MARK, MORE, TOC, TYPE, NOTES, REFRESH, LINK, SPEAK, CLOSE,
-    CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED, SORT
+    CHECK, CLOCK, WARNING, OFFLINE, GRID, THEME, SAVED, SORT, COPY, EXCERPT, HIGHLIGHT, SYSTEM
 }
 
 // The two tab outlines are recoloured on every drag frame. Keep their paths in
@@ -149,6 +149,23 @@ fun GlyphIcon(
         }
         fun dot(x: Int, y: Int) = drawCircle(ink, 1.15f * unit, Offset(unit * x, unit * y))
         when (glyph) {
+            Glyph.COPY -> {
+                outline(14 to 5, 14 to 2, 3 to 2, 3 to 16, 6 to 16)
+                outline(8 to 7, 20 to 7, 20 to 22, 8 to 22, 8 to 7)
+            }
+            Glyph.EXCERPT -> {
+                outline(3 to 4, 21 to 4, 21 to 20, 3 to 20, 3 to 4)
+                outline(7 to 10, 10 to 10, 10 to 13, 8 to 15)
+                outline(14 to 10, 17 to 10, 17 to 13, 15 to 15)
+            }
+            Glyph.HIGHLIGHT -> {
+                outline(5 to 16, 16 to 3, 21 to 8, 9 to 19, 5 to 16)
+                line(2, 22, 20, 22)
+            }
+            Glyph.SYSTEM -> {
+                outline(6 to 7, 6 to 3, 18 to 3, 18 to 21, 6 to 21, 6 to 7)
+                line(10, 17, 14, 17)
+            }
             Glyph.SORT -> {
                 line(6, 4, 6, 20)
                 outline(2 to 16, 6 to 20, 10 to 16)

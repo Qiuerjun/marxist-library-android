@@ -1,6 +1,18 @@
 package app.marxistlibrary.reader.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -54,6 +66,7 @@ internal fun Modifier.pressScale(source: MutableInteractionSource, down: Float =
 @Composable
 internal fun LibrarySheet(
     onDismissRequest: () -> Unit, expanded: Boolean = false,
+    onNavigateUp: (() -> Unit)? = null,
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = expanded)
@@ -62,12 +75,45 @@ internal fun LibrarySheet(
     ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = state,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface) {
+        BackHandler(enabled = onNavigateUp != null) { onNavigateUp?.invoke() }
         content {
             if (!motion.moves) onDismissRequest() else scope.launch {
                 state.hide()
                 if (!state.isVisible) onDismissRequest()
             }
         }
+    }
+}
+
+// A sheet stays attached while navigating its short forms. An empty key is the
+// parent. Animate its height as well, so a short child doesn't jump to the bottom.
+@Composable
+internal fun PanelPages(
+    page: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.(String) -> Unit
+) {
+    val motion = LocalMotion.current
+    AnimatedContent(page, modifier, label = "Panel navigation", transitionSpec = {
+        val sign = if (targetState.isEmpty()) -1 else 1
+        val duration = motion.duration(250)
+        val enter = fadeIn(tween(motion.duration(180), delayMillis = motion.duration(25)))
+        val exit = fadeOut(tween(motion.duration(135)))
+        if (motion.moves) {
+            val incoming = enter + slideInHorizontally(tween(duration)) { sign * it / 5 }
+            val outgoing = exit + slideOutHorizontally(tween(motion.duration(165))) { -sign * it / 9 }
+            (incoming togetherWith outgoing).using(SizeTransform { _, _ -> tween(duration) })
+        } else {
+            (fadeIn(tween(motion.duration(100))) togetherWith exit).using(null)
+        }
+    }) { shown ->
+        // Outgoing controls are visual only. Never dispatch a second submit on rapid taps.
+        val inactive = if (shown == page) Modifier else Modifier.clearAndSetSemantics { }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        .changes.forEach { it.consume() }
+                }
+            }
+        Column(Modifier.fillMaxWidth().then(inactive)) { content(shown) }
     }
 }
 
