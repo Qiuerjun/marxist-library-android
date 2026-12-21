@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -85,6 +86,8 @@ import app.marxistlibrary.reader.sources.ArchiveRef
 import app.marxistlibrary.reader.sources.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun DocumentScreen(
@@ -188,7 +191,7 @@ fun DocumentScreen(
         }
     }
 
-    fun sibling(chapter: Chapter) {
+    fun sibling(chapter: Chapter, edition: String = route.edition) {
         if (ArchiveMarkup.externalFormat(chapter.ref.path) != null) {
             model.action {
                 val address = model.archive.originalAddress(chapter.ref, page?.source.orEmpty())
@@ -196,8 +199,30 @@ fun DocumentScreen(
             }
             return
         }
-        replace(route.copy(path = chapter.ref.path, anchor = chapter.ref.anchor, title = chapter.title, quote = "",
-            offset = 0, digest = ""))
+        replace(route.copy(path = chapter.ref.path, anchor = chapter.ref.anchor, title = chapter.title, edition = edition,
+            parent = if (edition == route.edition) route.parent else edition,
+            quote = "", offset = 0, digest = "", textOnly = false))
+    }
+
+    suspend fun openLink(ref: ArchiveRef) {
+        if (ref.path == route.path) {
+            open(DocumentRoute(ref.path, ref.anchor, route.edition))
+            return
+        }
+        // Only a verified chapter list makes a link a chapter change. References to
+        // other works must keep their own history and a way back to the citing text.
+        val book = if (route.edition != route.path) route.edition
+            else model.archive.shelfDirectory(route.path, route.edition)
+        if (book != null && book != route.path) {
+            val contents = if (siblings.isNotEmpty() && (route.edition != route.path || route.parent == book))
+                siblings else model.archive.resumeChapters(route.path, book)
+            val chapter = contents.linkedChapter(route.path, ref)
+            if (chapter != null) {
+                sibling(chapter, book)
+                return
+            }
+        }
+        open(DocumentRoute(ref.path, ref.anchor))
     }
 
     val current = page
@@ -256,14 +281,27 @@ fun DocumentScreen(
             AttachmentScreen(model, current, route, back, { addDownloads(current) }, { toggleFavorite(current) }, favorite,
                 openOriginalPage, pickSource)
         current.format == PageFormat.ARTICLE || (route.textOnly || route.anchor.isNotBlank()) && current.file != null ->
-            ArticleScreen(model, current, route, siblings, back, ::sibling, open, { addDownloads(current) },
+            ArticleScreen(model, current, route, siblings, back, { sibling(it) }, ::openLink, { addDownloads(current) },
                 { toggleFavorite(current) }, favorite, openOriginalPage, pickSource,
                 retry = { page = null; reload++ })
         else -> {
             val independent = entry?.category == "作者" || route.path == "/chinese/" || entry?.category == "专题"
-            val resumeEdition = route.resumeEdition ?: route.edition
-            val history by model.recent.collectAsStateWithLifecycle()
-            val latest = history?.firstOrNull { it.edition == resumeEdition }
+            val positions = remember(route, current, independent) {
+                model.library.directoryPosition(buildSet {
+                    add(route.edition)
+                    add(route.path)
+                    route.resumeEdition?.let { add(it) }
+                    if (!independent) current.chapters.forEach { add(it.ref.path) }
+                }).map { saved ->
+                    if (saved == null) return@map null
+                    val chapter = model.archive.lastChapter(current, saved)
+                    // A volume can share its edition key with the other volumes.
+                    if (chapter == null && saved.path != route.path && route.path != route.edition &&
+                        current.chapters.none { it.ref.path == saved.path }) return@map null
+                    DirectoryResume(saved, chapter)
+                }
+            }
+            val resume by key(positions) { positions.collectAsStateWithLifecycle(initialValue = null) }
             val trail by produceState(
                 if (route.path == LibraryDirectory.ref.path) emptyList() else listOf(LibraryDirectory), route, current.digest
             ) {
@@ -278,7 +316,7 @@ fun DocumentScreen(
                 model = model, page = current, title = entry?.title ?: current.title, author = entry?.author.orEmpty(), origin = origin,
                 authorPage = entry?.category == "作者", back = back, favorite = favorite, toggleFavorite = { toggleFavorite(current) },
                 refresh = pickSource, progress = progress, problem = problem,
-                trail = trail, latest = latest,
+                trail = trail, resume = resume,
                 openAncestor = { index ->
                     val step = trail[index]
                     openDirectory(DocumentRoute(step.ref.path, title = step.title, parent = ancestorPaths.getOrNull(index - 1).orEmpty(),
@@ -294,9 +332,16 @@ fun DocumentScreen(
                 },
                 openLatest = {
                     model.action {
-                        val saved = model.library.mostRecent(resumeEdition)
-                        if (saved != null) {
-                            open(saved.readerRoute(current, ancestorPaths))
+                        val target = resume ?: positions.first()
+                        if (target != null) {
+                            val saved = target.position
+                            val reader = saved.readerRoute(current, ancestorPaths)
+                            // Resume a formerly standalone chapter at its exact paragraph,
+                            // but save further page turns under the book opened here.
+                            if (!independent && target.chapter?.ref?.path == saved.path) {
+                                open(reader.copy(title = target.chapter.title,
+                                    edition = if (saved.edition == saved.path) route.edition else saved.edition))
+                            } else open(reader)
                         } else {
                             current.chapters.firstOrNull { ArchiveMarkup.supportedPath(it.ref.path) }?.let {
                                 open(childRoute(it))
@@ -311,6 +356,17 @@ fun DocumentScreen(
             )
         }
     }
+}
+
+private data class DirectoryResume(val position: ReadingPosition, val chapter: Chapter?)
+
+internal fun List<Chapter>.linkedChapter(from: String, target: ArchiveRef): Chapter? {
+    if (none { it.ref.path == from } || from == target.path) return null
+    val entries = filter { it.ref.path == target.path }
+    if (entries.isEmpty()) return null
+    val chapter = entries.firstOrNull { it.ref == target } ?: entries.singleOrNull()
+    // Keep the exact link even if the paragraph itself isn't listed.
+    return Chapter(target, chapter?.title.orEmpty())
 }
 
 internal fun ReadingPosition.readerRoute(directory: OpenPage, ancestors: List<String>): DocumentRoute {
@@ -351,7 +407,7 @@ internal fun selectedChapters(downloadable: List<Chapter>, selected: Set<String>
 @Composable
 private fun DirectoryPage(
     model: LibraryModel, page: OpenPage, title: String, author: String, origin: String, authorPage: Boolean, back: () -> Unit, favorite: Boolean, toggleFavorite: () -> Unit,
-    refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, latest: ReadingPosition?,
+    refresh: () -> Unit, progress: ArchiveProgress?, problem: String?, trail: List<Chapter>, resume: DirectoryResume?,
     openAncestor: (Int) -> Unit,
     openChapter: (Chapter) -> Unit,
     openLatest: () -> Unit, readPage: () -> Unit, download: (List<Chapter>) -> Unit, openOriginal: () -> Unit, search: () -> Unit
@@ -367,12 +423,8 @@ private fun DirectoryPage(
         if (term.isEmpty()) page.chapters else page.chapters.filter { it.title.contains(term, ignoreCase = true) }
     }
     val downloadable = remember(page.chapters) { page.chapters.filter { ArchiveMarkup.supportedPath(it.ref.path) } }
-    val lastChapter = remember(page.chapters, latest) {
-        latest?.let { saved ->
-            page.chapters.find { it.ref.path == saved.path && it.ref.anchor == saved.anchor }
-                ?: page.chapters.singleOrNull { it.ref.path == saved.path }
-        }
-    }
+    val latest = resume?.position
+    val lastChapter = resume?.chapter
     var more by remember { mutableStateOf(false) }
     fun endSelection() {
         selected = emptySet()
@@ -472,6 +524,12 @@ private fun DirectoryPage(
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     if (!wide) item("details") { details() }
                     item("filter") { directoryFilter() }
+                    if (!selectionMode && filter.isBlank() && latest != null && lastChapter == null) {
+                        item("resume") {
+                            val detail = listOf("上次读到这里", latest.quote).filter(String::isNotBlank).joinToString("\n")
+                            EntryRow(latest.title.ifBlank { title }, detail, Glyph.CLOCK, current = true, onClick = openLatest)
+                        }
+                    }
                     items(shown, key = { it.ref.key }) { chapter ->
                         Column(if (motion.moves) Modifier.animateItem() else Modifier) {
                             val format = ArchiveMarkup.externalFormat(chapter.ref.path)
@@ -493,8 +551,14 @@ private fun DirectoryPage(
                                         IconAction(Glyph.NEXT, "打开${chapter.title}") { openChapter(chapter) }
                                     }
                                 }
-                            } else if (chapter == lastChapter) {
-                                EntryRow(chapter.title, "上次读到这里", Glyph.CLOCK, current = true, onClick = openLatest)
+                            } else if (chapter == lastChapter && latest != null) {
+                                if (chapter.ref.path == latest.path) {
+                                    EntryRow(chapter.title, "上次读到这里", Glyph.CLOCK, current = true, onClick = openLatest)
+                                } else {
+                                    EntryRow(chapter.title, "上次读到这里\n${latest.title}", Glyph.CLOCK, current = true) {
+                                        openChapter(chapter)
+                                    }
+                                }
                             } else EntryRow(chapter.title) { openChapter(chapter) }
                         }
                     }

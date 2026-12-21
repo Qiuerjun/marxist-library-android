@@ -106,6 +106,7 @@ import app.marxistlibrary.reader.catalog.Heading
 import app.marxistlibrary.reader.catalog.OpenPage
 import app.marxistlibrary.reader.openWebsite
 import app.marxistlibrary.reader.shareText
+import app.marxistlibrary.reader.sources.ArchiveRef
 import app.marxistlibrary.reader.excerpt.*
 import app.marxistlibrary.reader.Bookmark
 import app.marxistlibrary.reader.ui.AppearanceOptions
@@ -151,7 +152,7 @@ private fun ReaderTool(modifier: Modifier, glyph: Glyph, label: String, enabled:
 @Composable
 fun ArticleScreen(
     model: LibraryModel, page: OpenPage, route: DocumentRoute, siblings: List<Chapter>,
-    back: () -> Unit, replace: (Chapter) -> Unit, open: (DocumentRoute) -> Unit, download: () -> Unit,
+    back: () -> Unit, replace: (Chapter) -> Unit, openLink: suspend (ArchiveRef) -> Unit, download: () -> Unit,
     favorite: () -> Unit, saved: Boolean, openOriginal: () -> Unit, chooseSource: () -> Unit, retry: () -> Unit
 ) {
     val context = LocalContext.current
@@ -175,8 +176,6 @@ fun ArticleScreen(
     val illustrations = remember(page.digest) { page.details.illustrations.associateBy { "${it.key}.${it.extension}" } }
     var recoveredImages by remember(page.digest) { mutableStateOf(false) }
     LaunchedEffect(page.digest) { recoveredImages = model.archive.warmIllustrations(page) }
-    val currentIndex = siblings.indexOfFirst { it.ref.key == route.ref.key }.takeIf { it >= 0 }
-        ?: siblings.indexOfFirst { it.ref.path == route.path }
     val content = html?.getOrNull()
     if (content == null) {
         Column {
@@ -202,14 +201,12 @@ fun ArticleScreen(
             }
         },
         reloadImages = recoveredImages,
-        siblings = siblings, previous = siblings.getOrNull(currentIndex - 1)?.let { { replace(it) } },
-        next = if (currentIndex >= 0) siblings.getOrNull(currentIndex + 1)?.let { { replace(it) } } else null,
-        openChapter = replace,
+        siblings = siblings, openChapter = replace,
         onLink = { uri ->
             model.action {
                 val ref = model.mirrors.fromSharedText(uri.toString())
                 if (ref == null || ArchiveMarkup.externalFormat(ref.path) != null) openWebsite(context, uri.toString())
-                else open(DocumentRoute(ref.path, ref.anchor, if (ref.path == route.path) route.edition else ref.path))
+                else openLink(ref)
             }
         },
         back = back, download = download, favorite = favorite, saved = saved, openOriginal = openOriginal,
@@ -251,7 +248,6 @@ fun TextReader(
     val localMarks = remember(marks, anchorPrefix) {
         marks.filter { it.anchor.startsWith(anchorPrefix) }.map { it.copy(anchor = it.anchor.removePrefix(anchorPrefix)) }
     }
-    val title = route.title.ifBlank { page.title }
     var initial by remember(route, page.digest, anchorPrefix) { mutableStateOf<TextAnchor?>(null) }
     var lastAnchor by rememberSaveable(route, anchorPrefix, stateSaver = textAnchorSaver) {
         mutableStateOf<TextAnchor?>(null)
@@ -312,10 +308,19 @@ fun TextReader(
     // visible progress belong to the UI. The exact anchor is saved independently.
     val section by remember(route, page.digest, anchorPrefix) { derivedStateOf { location?.section } }
     val activeSection = remember(contents, section) { contents.indexOfFirst { it.id == section } }
-    val activeChapter = remember(siblings, route, anchorPrefix, section) {
+    val sharedSections = remember(siblings, route.path, anchorPrefix) {
+        if (anchorPrefix.isNotEmpty()) emptyList() else siblings.filter { it.ref.path == route.path }
+            .takeIf { it.size > 1 }.orEmpty().map { it.ref.anchor }.filter(String::isNotBlank)
+    }
+    LaunchedEffect(browser, sharedSections) {
+        if (sharedSections.isNotEmpty()) browser?.chapters(sharedSections)
+    }
+    val chapterStart by remember(route, page.digest, anchorPrefix) { derivedStateOf { location?.chapter } }
+    val activeChapter = remember(siblings, route, anchorPrefix, section, chapterStart) {
         if (anchorPrefix.isEmpty()) {
-            val key = route.ref.key
-            siblings.indexOfFirst { it.ref.key == key }.takeIf { it >= 0 }
+            val anchor = chapterStart ?: route.anchor
+            siblings.indexOfFirst { it.ref.path == route.path && it.ref.anchor == anchor }.takeIf { it >= 0 }
+                ?: siblings.indexOfFirst { it.ref.path == route.path && it.title == route.title }.takeIf { it >= 0 }
                 ?: siblings.indexOfFirst { it.ref.path == route.path }
         } else {
             val exact = anchorPrefix + section.orEmpty()
@@ -323,6 +328,16 @@ fun TextReader(
                 ?: siblings.indexOfFirst { it.ref.anchor.startsWith(anchorPrefix) }
         }
     }
+    val title by rememberUpdatedState(
+        siblings.getOrNull(activeChapter)?.title?.takeIf { sharedSections.isNotEmpty() && it.isNotBlank() }
+            ?: route.title.ifBlank { page.title }
+    )
+    val previousAction = previous ?: if (anchorPrefix.isEmpty()) siblings.getOrNull(activeChapter - 1)?.let {
+        { openChapter(it) }
+    } else null
+    val nextAction = next ?: if (anchorPrefix.isEmpty() && activeChapter >= 0) siblings.getOrNull(activeChapter + 1)?.let {
+        { openChapter(it) }
+    } else null
     val visibleHeadings = if (showSectionContents) contents else emptyList()
     val visibleSection = if (showSectionContents) activeSection else -1
     val currentLabel = contents.getOrNull(activeSection)?.title ?: siblings.getOrNull(activeChapter)?.title
@@ -721,10 +736,10 @@ fun TextReader(
                         }
                         else -> {
                             SectionTitle("阅读操作")
-                            if (previous != null || next != null) Row(Modifier.fillMaxWidth(),
+                            if (previousAction != null || nextAction != null) Row(Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(enabled = previous != null, onClick = { sheet = ""; previous?.let { capture(it) } }) { Text("上一章") }
-                                TextButton(enabled = next != null, onClick = { sheet = ""; next?.let { capture(it) } }) { Text("下一章") }
+                                TextButton(enabled = previousAction != null, onClick = { sheet = ""; previousAction?.let { capture(it) } }) { Text("上一章") }
+                                TextButton(enabled = nextAction != null, onClick = { sheet = ""; nextAction?.let { capture(it) } }) { Text("下一章") }
                             }
                             // Both toolbar entry points expose the same actions, including EPUB search.
                             val actions = listOf<Triple<Glyph, String, () -> Unit>>(

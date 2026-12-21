@@ -93,6 +93,9 @@ class DeviceRegression : Instrumentation() {
 
     override fun onStart() = runBlocking {
         val cases = mutableListOf<Pair<String, suspend () -> Unit>>(
+            "Directory resolves a legacy paragraph inside a shared page" to { chapterResume(sharedPage = true) },
+            "Article link switches chapters without splitting book progress" to { chapterResume() },
+            "Chapter link keeps its explicit paragraph" to { chapterResume(fragment = "p35") },
             "Room 1 to 5" to { migrate(1) },
             "Room 2 to 5" to { migrate(2) },
             "Room 3 to 5" to { migrate(3) },
@@ -551,6 +554,21 @@ class DeviceRegression : Instrumentation() {
                 check(archive.resumeChapters(ref.path, edition).map { it.title } == listOf("第一章", "第二章"))
             }
             check(archive.resumeChapters(ref.path, "/chinese/unrelated/").isEmpty())
+            val library = ReadingLibrary(database)
+            val saved = ReadingPosition(root, ref.path, "第一章", offline, "p35", "", 0, now)
+            dao.putPosition(saved)
+            val directory = OpenPage(ArchiveRef(root), "文集", PageFormat.DIRECTORY,
+                PageDetails(chapters = listOf(Chapter(ArchiveRef(volume), "第一卷"))))
+            check(archive.lastChapter(directory, saved) == directory.chapters.single())
+            // The directory may exceed the SQLite bind limit, and its last read
+            // chapter need not appear in the 100 most recent shelf entries.
+            val editions = (1..1100).mapTo(mutableSetOf()) { "$root$it.htm" } + root + ref.path
+            val legacy = saved.copy(edition = ref.path, updatedAt = now + 1)
+            dao.putPosition(legacy)
+            repeat(101) { dao.putPosition(saved.copy(edition = "/chinese/other/$it.htm", updatedAt = now + 2)) }
+            check(library.directoryPosition(editions).first() == legacy)
+            dao.putPosition(saved.copy(updatedAt = now + 3))
+            check(library.directoryPosition(editions).first()?.edition == root)
             val online = archive.open(ref, selectedSource = source.id)
             check(online.onlinePreview && online.digest != offline && online.source == source.id)
             try {
@@ -779,6 +797,90 @@ class DeviceRegression : Instrumentation() {
             runOnMainSync { activity?.finish() }
             waitForIdleSync()
             paths.forEach { dao.removeFavorite(it); dao.removePosition(it) }
+        }
+    }
+
+    private suspend fun chapterResume(sharedPage: Boolean = false, fragment: String = "") {
+        val app = targetContext.applicationContext as LibraryApp
+        val dao = app.database.library()
+        val prefix = "/chinese/fixtures/${UUID.randomUUID()}"
+        val book = "$prefix/index.htm"
+        val first = "$prefix/01.htm"
+        val second = "$prefix/02.htm"
+        val now = System.currentTimeMillis()
+        val contents = if (sharedPage) """{"markupVersion":2,"chapters":[
+            {"ref":{"path":"$second","anchor":"p1"},"title":"开篇"},
+            {"ref":{"path":"$second","anchor":"p25"},"title":"续篇"}]}"""
+        else """{"markupVersion":2,"chapters":[
+            {"ref":{"path":"$first"},"title":"开篇"},
+            {"ref":{"path":"$second"},"title":"续篇"}]}"""
+        val directory = app.archive.files.putBody("<p>$book</p>")
+        val article = app.archive.files.putBody("<!--$first--><p id='start' data-reading-anchor>" +
+            "<a id='next' href='${ArchiveRef(second, fragment).original}'>下一章</a></p>")
+        val body = app.archive.files.putBody("<!--$second-->" + (1..80).joinToString("") {
+            "<p id='p$it' data-reading-anchor>这是续篇正文第 $it 段。</p>"
+        })
+        var activity: Activity? = null
+        try {
+            dao.putPage(SavedPage(book, "分章验证", "DIRECTORY", directory, contents, "", null, null, now, now, 100))
+            dao.putPage(SavedPage(first, "开篇", "ARTICLE", article, "{}", "", null, null, now, now, 100))
+            dao.putPage(SavedPage(second, "正文", "ARTICLE", body, "{}", "", null, null, now, now, 100))
+            if (sharedPage) {
+                dao.putPosition(ReadingPosition(book, second, "开篇", body, "p1", "", 0, now - 100, 0))
+                dao.putPosition(ReadingPosition(second, second, "正文", body, "p35", "", 0, now, 42))
+            }
+            activity = startActivitySync(Intent(Intent.ACTION_SEND).setClass(targetContext, MainActivity::class.java)
+                .setType("text/plain").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(Intent.EXTRA_TEXT, ArchiveRef(book).original))
+            if (!sharedPage) {
+                tap(settledResult("开篇"))
+                val web = awaitReader(activity)
+                delay(450)
+                val location = IntArray(2)
+                runOnMainSync { web.getLocationOnScreen(location) }
+                val rect = JSONArray(javascript(web, """
+                    (function(){var r = document.getElementById('next').getBoundingClientRect();
+                        return [r.left,r.top,r.right,r.bottom].map(function(x){return Math.round(x*devicePixelRatio);});})()
+                """.trimIndent()))
+                tap(Rect(rect.getInt(0), rect.getInt(1), rect.getInt(2), rect.getInt(3)).apply {
+                    offset(location[0], location[1])
+                })
+                withTimeout(10_000) {
+                    while (dao.position(book)?.path != second && dao.position(second) == null) delay(100)
+                }
+                check(dao.position(book)?.path == second && dao.position(second) == null) {
+                    "Book still at ${dao.position(book)?.path}, separate record: ${dao.position(second)?.anchor}"
+                }
+                if (fragment.isEmpty()) {
+                    val next = awaitReader(activity)
+                    check(javascript(next, "window.archiveReader.go({anchor:'p35'})") == "true")
+                }
+                sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            }
+            settledResult("续读")
+            val marker = settledResult("上次读到这里")
+            check(marker.centerY() > settledResult("续篇").centerY())
+            tap(marker)
+            val resumed = awaitReader(activity)
+            withTimeout(8_000) {
+                while (javascript(resumed, "Math.abs(document.getElementById('p35').getBoundingClientRect().top) < 80") != "true") delay(100)
+                while (dao.position(book)?.anchor != "p35") delay(100)
+            }
+            if (sharedPage) {
+                check(dao.position(second)?.updatedAt == now)
+                settledResult("续篇")
+                check(javascript(resumed, "window.archiveReader.go({anchor:'p8'})") == "true")
+                settledResult("开篇")
+                check(javascript(resumed, "window.archiveReader.go({anchor:'p35'})") == "true")
+                settledResult("续篇")
+            }
+        } finally {
+            runOnMainSync { activity?.finish() }
+            waitForIdleSync()
+            for ((path, digest) in listOf(book to directory, first to article, second to body)) {
+                dao.removePosition(path)
+                dao.removePage(path, digest)
+                app.archive.files.body(digest).delete()
+            }
         }
     }
 

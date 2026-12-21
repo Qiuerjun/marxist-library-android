@@ -6,6 +6,7 @@
     var noteReturn = null;
     var illustrationsReady = false;
     var sections = [];
+    var chapterStarts = [];
     var sectionJump = null;
     var readingEdge = 24;
     var paged = false;
@@ -167,14 +168,28 @@
         return node;
     }
 
-    function setContents(ids) {
-        sections = ids.map(function (id) {
+    function orderedMarkers(ids) {
+        return ids.map(function (id) {
             var node = anchorNode(id);
             return node && {id: id, node: landing(node)};
         }).filter(Boolean).sort(function (left, right) {
             if (left.node === right.node) return 0;
             return left.node.compareDocumentPosition(right.node) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1;
         });
+    }
+
+    // Several table-of-contents entries may share a file. Use document order
+    // instead of measuring every section on each scroll, even in paged mode.
+    function chapterAt(id) {
+        if (!chapterStarts.length) return null;
+        var current = anchorNode(id);
+        if (!current) return null;
+        for (var i = chapterStarts.length - 1; i >= 0; i--) {
+            var start = chapterStarts[i];
+            if (start.node === current || start.node.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_FOLLOWING)
+                return start.id;
+        }
+        return '';
     }
 
     function scrollToAnchor(location) {
@@ -245,7 +260,8 @@
         if (paged && !noteReturn && !resizing && !pendingFont) lastPageAnchor = place.anchor;
         var max = Math.max(0, place.height - place.viewport);
         var progress = max === 0 || place.y >= max - 1 ? 100 : Math.floor(100 * place.y / max);
-        return Object.assign({}, place.anchor, {section: place.section, progress: progress, atFootnote: noteReturn !== null});
+        return Object.assign({}, place.anchor, {section: place.section, chapter: chapterAt(place.anchor.anchor),
+            progress: progress, atFootnote: noteReturn !== null});
     }
 
     function jumpToFootnote(index) {
@@ -725,7 +741,8 @@
             if (paged) showPage(Math.round(fraction * (root.scrollWidth / viewportWidth() - 1)), false);
             else window.scrollTo(0, Math.round(fraction * (root.scrollHeight - root.clientHeight)));
         },
-        contents: setContents,
+        contents: function (ids) { sections = orderedMarkers(ids); },
+        chapters: function (ids) { chapterStarts = orderedMarkers(ids); },
         go: function (location) {
             noteReturn = null;
             return scrollToAnchor(location);

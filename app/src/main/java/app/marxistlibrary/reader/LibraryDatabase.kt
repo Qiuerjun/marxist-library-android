@@ -288,6 +288,8 @@ interface LibraryDao {
 
     @Upsert fun putPosition(position: ReadingPosition)
     @Query("SELECT * FROM positions WHERE edition = :edition") fun position(edition: String): ReadingPosition?
+    @Query("SELECT * FROM positions WHERE edition IN (:editions) ORDER BY updatedAt DESC, edition LIMIT 1")
+    fun newestPosition(editions: List<String>): Flow<ReadingPosition?>
     @Query("SELECT * FROM positions ORDER BY updatedAt DESC LIMIT 100") fun positions(): Flow<List<ReadingPosition>>
     @Query("SELECT * FROM positions") fun allPositions(): List<ReadingPosition>
     @Query("SELECT edition AS recordId, updatedAt FROM positions") fun positionTimes(): List<RecordTime>

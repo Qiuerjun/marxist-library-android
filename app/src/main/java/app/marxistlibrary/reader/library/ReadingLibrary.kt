@@ -9,6 +9,8 @@ import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.RecordTime
 import app.marxistlibrary.reader.sources.ArchiveRef
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -151,6 +153,13 @@ class ReadingLibrary(private val database: LibraryDatabase) {
     }
 
     suspend fun mostRecent(edition: String) = withContext(Dispatchers.IO) { dao.position(edition) }
+
+    // Old links saved chapters separately. Include them without rewriting history or
+    // relying on the shelf's 100-row window. Older SQLite builds allow 999 bind parameters.
+    fun directoryPosition(editions: Set<String>) =
+        combine(editions.chunked(900).map(dao::newestPosition)) { records ->
+            records.filterNotNull().maxByOrNull { it.updatedAt }
+        }.distinctUntilChanged()
 
     suspend fun save(position: ReadingPosition) = withContext(Dispatchers.IO) {
         database.withTransaction {

@@ -11,6 +11,7 @@ import app.marxistlibrary.reader.DirectoryLink
 import app.marxistlibrary.reader.LibraryDatabase
 import app.marxistlibrary.reader.Paragraph
 import app.marxistlibrary.reader.ParagraphMatch
+import app.marxistlibrary.reader.ReadingPosition
 import app.marxistlibrary.reader.SavedPage
 import app.marxistlibrary.reader.UpdateEntry
 import app.marxistlibrary.reader.search.ChineseText
@@ -354,6 +355,23 @@ class Archive(
         }
         candidate.takeIf { seeds.children(it).isNotEmpty() ||
             (path != edition && entry?.kind == "directory" && mirrors.online()) }
+    }
+
+    internal suspend fun lastChapter(directory: OpenPage, saved: ReadingPosition): Chapter? = withContext(Dispatchers.IO) {
+        if (directory.chapters.any { it.ref.path == saved.path }) {
+            directory.chapters.chapterAt(saved) {
+                val page = dao.page(saved.path) ?: return@chapterAt null
+                if (page.format != PageFormat.ARTICLE.name && page.format != PageFormat.DIRECTORY.name) return@chapterAt null
+                try {
+                    files.body(page.digest).readText()
+                } catch (_: java.io.IOException) {
+                    null
+                }
+            }
+        } else if (saved.path != directory.ref.path) {
+            directory.chapters.singleOrNull { it.ref.path == saved.edition }
+                ?: directory.chapters.containingVolume(saved.path, dao::directoryParents)
+        } else null
     }
 
     // History and bookmarks retain the edition but not the navigation stack.

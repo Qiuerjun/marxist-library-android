@@ -3,6 +3,9 @@ package app.marxistlibrary.reader
 import app.marxistlibrary.reader.ui.browseEntries
 import app.marxistlibrary.reader.ui.resumeInfo
 import app.marxistlibrary.reader.ui.readerRoute
+import app.marxistlibrary.reader.ui.linkedChapter
+import app.marxistlibrary.reader.catalog.chapterAt
+import app.marxistlibrary.reader.catalog.containingVolume
 import app.marxistlibrary.reader.ui.shelfRoute
 import app.marxistlibrary.reader.catalog.Chapter
 import app.marxistlibrary.reader.catalog.OpenPage
@@ -50,6 +53,46 @@ class ResumeInfoTest {
     private val book = CatalogEntry("book", "book", "", "国家与革命", "列宁", "推荐")
     private val chapter = CatalogEntry("chapter", "chapter", "", "第一版序言", "列宁", "作品")
     private val position = ReadingPosition("chapter", "chapter", chapter.title, "", "p3", "国家问题", 0, 1)
+
+    @Test
+    fun chapterLinkKeepsParagraphAndRejectsReferencesOutsideTheBook() {
+        val first = Chapter(ArchiveRef("chapter"), "序言")
+        val second = Chapter(ArchiveRef("next"), "第一章")
+        val contents = listOf(first, second)
+        val deep = ArchiveRef("next", "p35")
+        assertEquals(Chapter(deep, second.title), contents.linkedChapter("chapter", deep))
+        assertEquals(second, contents.linkedChapter("chapter", second.ref))
+        assertEquals(null, contents.linkedChapter("unrelated", deep))
+        assertEquals(null, contents.linkedChapter("chapter", ArchiveRef("other")))
+        assertEquals(null, contents.linkedChapter("chapter", ArchiveRef("chapter", "note")))
+    }
+
+    @Test
+    fun paragraphUsesNearestSectionStartEvenAfterScrollingPastOriginalSection() {
+        val first = Chapter(ArchiveRef("chapter"), "开篇")
+        val second = Chapter(ArchiveRef("chapter", "section"), "第二节")
+        val contents = listOf(second, first)
+        val body = """<p id="p1">开头</p><a name="section"></a><p id="p3">正文</p>"""
+        assertEquals(second, contents.chapterAt(position.copy(title = first.title)) { body })
+        assertEquals(first, contents.chapterAt(position.copy(anchor = "p1")) { body })
+        assertEquals(second, contents.chapterAt(position.copy(anchor = "section")) { error("exact match") })
+        assertEquals(first, listOf(first).chapterAt(position) { error("single page") })
+        assertEquals(null, contents.chapterAt(position) { null })
+        assertEquals(second, contents.chapterAt(position.copy(title = second.title)) { null })
+    }
+
+    @Test
+    fun nestedPositionMarksOnlyAnUnambiguousVolumeAndStopsAtCycles() {
+        val volume = Chapter(ArchiveRef("vol2"), "第二卷")
+        val contents = listOf(Chapter(ArchiveRef("vol1"), "第一卷"), volume)
+        val links = listOf(DirectoryLink("chapter", "part", ""), DirectoryLink("part", "vol2", ""),
+            DirectoryLink("part", "chapter", ""))
+        assertEquals(volume, contents.containingVolume("chapter") { path -> links.filter { it.path == path } })
+        assertEquals(null, contents.containingVolume("chapter") { path ->
+            (links + DirectoryLink("part", "vol1", "")).filter { it.path == path }
+        })
+        assertEquals(null, contents.containingVolume("missing") { listOf(DirectoryLink(it, it, "")) })
+    }
 
     @Test
     fun completedChapterDoesNotClaimTheEntireBookWasRead() {

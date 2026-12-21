@@ -42,7 +42,8 @@ data class TextAnchor(val id: String = "", val quote: String = "", val offset: I
 data class ReaderSelection(val anchor: TextAnchor, val text: String, val cursor: SpeechCursor? = null)
 internal data class ParagraphBatch(val rows: List<Pair<Int, String>>, val next: Int)
 data class ReaderFootnote(val index: Int, val label: String, val text: String, val shortened: Boolean)
-data class ReaderLocation(val anchor: TextAnchor, val progress: Int, val atFootnote: Boolean, val section: String)
+data class ReaderLocation(val anchor: TextAnchor, val progress: Int, val atFootnote: Boolean, val section: String,
+    val chapter: String? = null)
 data class SpokenText(val text: String, val block: Int, val offset: Int)
 data class SpeechCue(val block: Int, val start: Int, val end: Int)
 data class SpeechCursor(val block: Int, val offset: Int)
@@ -219,6 +220,8 @@ class ReaderWeb(
 
     fun contents(ids: List<String>) = script("contents(${JSONArray(ids)})")
 
+    fun chapters(ids: List<String>) = script("chapters(${JSONArray(ids)})") { reportPosition() }
+
     fun go(anchor: TextAnchor, result: (Boolean) -> Unit = {}) {
         script("go(${anchor.json()})") {
             reportPosition()
@@ -230,7 +233,7 @@ class ReaderWeb(
         script("position()") { raw ->
             deliver(parseObject(raw)?.let {
                 ReaderLocation(TextAnchor.from(it), it.optInt("progress").coerceIn(0, 100),
-                    it.optBoolean("atFootnote"), it.optString("section"))
+                    it.optBoolean("atFootnote"), it.optString("section"), if (it.isNull("chapter")) null else it.getString("chapter"))
             })
         }
     }
